@@ -49,6 +49,49 @@ static inline bool _z_transport_tx_get_express_status(const _z_network_message_t
             return false;
     }
 }
+#if Z_FEATURE_LINK_CAN == 1
+static z_priority_t _z_transport_tx_get_priority(const _z_network_message_t *msg) {
+    switch (msg->_tag) {
+        case _Z_N_DECLARE:
+            return _z_n_qos_get_priority(msg->_body._declare._ext_qos);
+        case _Z_N_PUSH:
+            return _z_n_qos_get_priority(msg->_body._push._qos);
+        case _Z_N_REQUEST:
+            return _z_n_qos_get_priority(msg->_body._request._ext_qos);
+        case _Z_N_RESPONSE:
+            return _z_n_qos_get_priority(msg->_body._response._ext_qos);
+        case _Z_N_OAM:
+            return _z_n_qos_get_priority(msg->_body._oam._ext_qos);
+        default:
+            return Z_PRIORITY_DATA;
+    }
+}
+#endif
+
+// Records the priority of a message added to the batch, which takes the
+// highest priority (lowest value) of its messages. Only the CAN link uses it.
+static inline void _z_transport_tx_track_priority(_z_transport_common_t *ztc, const _z_network_message_t *msg,
+                                                  bool first) {
+#if Z_FEATURE_LINK_CAN == 1
+    uint8_t prio = (uint8_t)_z_transport_tx_get_priority(msg);
+    if (first || (prio < ztc->_tx_priority)) {
+        ztc->_tx_priority = prio;
+    }
+#else
+    _ZP_UNUSED(ztc);
+    _ZP_UNUSED(msg);
+    _ZP_UNUSED(first);
+#endif
+}
+
+static inline void _z_transport_tx_set_link_priority(_z_transport_common_t *ztc) {
+#if Z_FEATURE_LINK_CAN == 1
+    _z_link_set_tx_priority(ztc->_link, ztc->_tx_priority);
+#else
+    _ZP_UNUSED(ztc);
+#endif
+}
+
 static _z_zint_t _z_transport_tx_get_sn(_z_transport_common_t *ztc, z_reliability_t reliability) {
     _z_zint_t sn;
     if (reliability == Z_RELIABILITY_RELIABLE) {
@@ -69,6 +112,8 @@ static z_result_t _z_transport_tx_send_fragment_inner(_z_transport_common_t *ztc
     _z_zint_t sn = first_sn;
     // Encode message on temp buffer
     _Z_RETURN_IF_ERR(_z_network_message_encode(frag_buff, n_msg));
+    _z_transport_tx_track_priority(ztc, n_msg, true);
+    _z_transport_tx_set_link_priority(ztc);
     // Fragment message
     while (_z_wbuf_len(frag_buff) > 0) {
         // Get fragment sequence number
@@ -138,6 +183,7 @@ static inline bool _z_transport_tx_batch_has_data(_z_transport_common_t *ztc) {
 
 static z_result_t _z_transport_tx_flush_buffer(_z_transport_common_t *ztc, _z_transport_peer_unicast_slist_t *peers) {
     __unsafe_z_finalize_wbuf(&ztc->_wbuf, ztc->_link->_cap._flow);
+    _z_transport_tx_set_link_priority(ztc);
     // Send network message
     if (peers == NULL) {
         _Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));
@@ -187,6 +233,7 @@ static z_result_t _z_transport_tx_batch_overflow(_z_transport_common_t *ztc, con
     _Z_RETURN_IF_ERR(_z_transport_message_encode(&ztc->_wbuf, &t_msg));
     // Retry encode
     z_result_t ret = _z_network_message_encode(&ztc->_wbuf, n_msg);
+    _z_transport_tx_track_priority(ztc, n_msg, true);
     if (ret != _Z_RES_OK) {
         // Message still doesn't fit in buffer, send as fragments
         return _z_transport_tx_send_fragment(ztc, n_msg, reliability, sn, peers);
@@ -236,6 +283,7 @@ static z_result_t _z_transport_tx_send_n_msg_inner(_z_transport_common_t *ztc, c
     size_t prev_wpos = _z_transport_tx_save_wpos(&ztc->_wbuf);
     z_result_t ret = _z_network_message_encode(&ztc->_wbuf, n_msg);
     if (ret == _Z_RES_OK) {
+        _z_transport_tx_track_priority(ztc, n_msg, !batch_has_data);
         if (_z_transport_tx_get_express_status(n_msg)) {
             // Send immediately
             return _z_transport_tx_flush_buffer(ztc, peers);
@@ -262,6 +310,9 @@ static z_result_t _z_transport_tx_send_t_msg_inner(_z_transport_common_t *ztc, c
     // Encode transport message
     __unsafe_z_prepare_wbuf(&ztc->_wbuf, ztc->_link->_cap._flow);
     _Z_RETURN_IF_ERR(_z_transport_message_encode(&ztc->_wbuf, t_msg));
+#if Z_FEATURE_LINK_CAN == 1
+    ztc->_tx_priority = _Z_PRIORITY_CONTROL;
+#endif
     // Send message
     return _z_transport_tx_flush_buffer(ztc, peers);
 }

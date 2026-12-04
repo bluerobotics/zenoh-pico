@@ -184,6 +184,10 @@ typedef struct {
     uint8_t _batch_state;
     size_t _batch_count;
 #endif
+#if Z_FEATURE_LINK_CAN == 1
+    // Zenoh priority of the batch being built: the highest of its messages.
+    uint8_t _tx_priority;
+#endif
     // Here we assume the value is set only by the session _z_open
     // and after it only read by the transport tasks, so we don't need to make it atomic or protect it with mutexes.
     _z_transport_state_t _state;

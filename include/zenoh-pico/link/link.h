@@ -176,6 +176,19 @@ size_t _z_link_recv_exact_zbuf(const _z_link_t *zl, _z_zbuf_t *zbf, size_t len, 
 size_t _z_link_socket_recv_zbuf(const _z_link_t *link, _z_zbuf_t *zbf, const _z_sys_net_socket_t socket);
 const _z_sys_net_socket_t *_z_link_get_socket(const _z_link_t *link);
 
+// Tells the link the Zenoh priority of the batch it is about to send. Only the
+// CAN link uses it, to put the priority in the frames' identifier.
+static inline void _z_link_set_tx_priority(_z_link_t *link, uint8_t priority) {
+#if Z_FEATURE_LINK_CAN == 1
+    if ((link != NULL) && (link->_type == _Z_LINK_TYPE_CAN)) {
+        link->_socket._can._tx_priority = priority;
+    }
+#else
+    _ZP_UNUSED(link);
+    _ZP_UNUSED(priority);
+#endif
+}
+
 #ifdef __cplusplus
 }
 #endif
