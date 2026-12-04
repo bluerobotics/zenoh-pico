@@ -44,6 +44,11 @@ z_result_t _z_new_link_bt(_z_link_t *zl, _z_endpoint_t ep);
 z_result_t _z_endpoint_serial_valid(_z_endpoint_t *ep);
 z_result_t _z_new_link_serial(_z_link_t *zl, _z_endpoint_t ep);
 #endif
+#if Z_FEATURE_LINK_CAN == 1
+z_result_t _z_endpoint_can_valid(_z_endpoint_t *ep);
+z_result_t _z_new_link_can(_z_link_t *zl, _z_endpoint_t ep, bool listen);
+z_result_t _z_new_peer_can(_z_endpoint_t *ep, _z_sys_net_socket_t *socket);
+#endif
 #if Z_FEATURE_LINK_WS == 1
 z_result_t _z_endpoint_ws_valid(_z_endpoint_t *ep);
 z_result_t _z_new_link_ws(_z_link_t *zl, _z_endpoint_t *ep);

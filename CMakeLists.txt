@@ -552,6 +552,7 @@ file(GLOB LinkSources
   "src/link/unicast/*.c"
   "src/link/transport/common/*.c"
   "src/link/transport/can/can_codec.c"
+  "src/link/transport/can/can_link.c"
 )
 list(APPEND Sources ${LinkSources})
 list(APPEND Sources

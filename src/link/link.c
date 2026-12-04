@@ -34,6 +34,10 @@ z_result_t _z_open_socket(const _z_string_t *locator, const _z_config_t *session
     } else if (_z_endpoint_tls_valid(&ep) == _Z_RES_OK) {
         ret = _z_new_peer_tls(&ep, socket, session_cfg);
 #endif
+#if Z_FEATURE_LINK_CAN == 1
+    } else if (_z_endpoint_can_valid(&ep) == _Z_RES_OK) {
+        ret = _z_new_peer_can(&ep, socket);
+#endif
     } else {
         _Z_ERROR_LOG(_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
         ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;
@@ -68,6 +72,11 @@ z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_conf
 #if Z_FEATURE_LINK_SERIAL == 1
             if (_z_endpoint_serial_valid(&ep) == _Z_RES_OK) {
             ret = _z_new_link_serial(zl, ep);
+        } else
+#endif
+#if Z_FEATURE_LINK_CAN == 1
+            if (_z_endpoint_can_valid(&ep) == _Z_RES_OK) {
+            ret = _z_new_link_can(zl, ep, false);
         } else
 #endif
 #if Z_FEATURE_LINK_WS == 1
@@ -129,6 +138,11 @@ z_result_t _z_listen_link(_z_link_t *zl, const _z_string_t *locator, const _z_co
 #if Z_FEATURE_LINK_BLUETOOTH == 1
             if (_z_endpoint_bt_valid(&ep) == _Z_RES_OK) {
             ret = _z_new_link_bt(zl, ep);
+        } else
+#endif
+#if Z_FEATURE_LINK_CAN == 1
+            if (_z_endpoint_can_valid(&ep) == _Z_RES_OK) {
+            ret = _z_new_link_can(zl, ep, true);
         } else
 #endif
             if (_z_endpoint_raweth_valid(&ep) == _Z_RES_OK) {
@@ -258,6 +272,10 @@ const _z_sys_net_socket_t *_z_link_get_socket(const _z_link_t *link) {
 #if Z_FEATURE_RAWETH_TRANSPORT == 1
         case _Z_LINK_TYPE_RAWETH:
             return &link->_socket._raweth._sock;
+#endif
+#if Z_FEATURE_LINK_CAN == 1
+        case _Z_LINK_TYPE_CAN:
+            return &link->_socket._can._sock;
 #endif
         default:
             _Z_INFO("Unknown link type");

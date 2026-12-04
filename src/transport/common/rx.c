@@ -62,8 +62,10 @@ z_result_t _z_link_recv_t_msg_cap_flow_stream(const _z_link_t *zl, _z_zbuf_t *zb
 }
 
 z_result_t _z_link_recv_t_msg_cap_flow_datagram(const _z_link_t *zl, _z_zbuf_t *zbf, _z_sys_net_socket_t *socket) {
-    _ZP_UNUSED(socket);
-    if (_z_link_recv_zbuf(zl, zbf, NULL) == SIZE_MAX) {
+    // A session's own socket, when it has one (a unicast peer accepted or
+    // opened on the side of a listening link), else the link's.
+    size_t rb = (socket != NULL) ? _z_link_socket_recv_zbuf(zl, zbf, *socket) : _z_link_recv_zbuf(zl, zbf, NULL);
+    if (rb == SIZE_MAX) {
         return Z_ETIMEDOUT;
     } else {
         return _Z_RES_OK;

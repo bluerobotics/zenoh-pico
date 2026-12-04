@@ -15,6 +15,9 @@
 #if Z_FEATURE_LINK_TLS == 1
 #include "zenoh-pico/link/transport/tls_stream.h"
 #endif
+#if Z_FEATURE_LINK_CAN == 1
+#include "zenoh-pico/link/transport/can.h"
+#endif
 #include "zenoh-pico/runtime/runtime.h"
 #include "zenoh-pico/session/interest.h"
 #include "zenoh-pico/session/liveliness.h"
@@ -27,7 +30,7 @@
 #include "zenoh-pico/utils/logging.h"
 
 #if Z_FEATURE_UNICAST_TRANSPORT == 1 && Z_FEATURE_UNICAST_PEER == 1 && \
-    (Z_FEATURE_LINK_TCP == 1 || Z_FEATURE_LINK_TLS == 1)
+    (Z_FEATURE_LINK_TCP == 1 || Z_FEATURE_LINK_TLS == 1 || Z_FEATURE_LINK_CAN == 1)
 #if Z_FEATURE_CONNECTIVITY == 1
 static void _zp_unicast_dispatch_connected_event(_z_transport_unicast_t *ztu, const _z_transport_peer_unicast_t *peer) {
     if (ztu == NULL || peer == NULL) {
@@ -73,7 +76,22 @@ _z_fut_fn_result_t _zp_unicast_accept_task_fn(void *ctx, _z_executor_t *executor
 
     _z_sys_net_socket_t listen_socket = *socket_ptr;
     _z_sys_net_socket_t con_socket = {0};
-    z_result_t ret = _z_tcp_accept(&listen_socket, &con_socket);
+    z_result_t ret = _Z_ERR_INVALID;
+#if Z_FEATURE_LINK_CAN == 1
+    if (ztu->_common._link->_type == _Z_LINK_TYPE_CAN) {
+        // A CAN listener hears every node on one socket, and opens a socket of
+        // its own for each session when that node's first datagram arrives.
+        ret = _z_can_accept(&listen_socket, &con_socket);
+        if (ret == _Z_NO_DATA_PROCESSED) {
+            return _z_fut_fn_result_wake_up_after(Z_CAN_ACCEPT_POLL_MS);
+        }
+    } else
+#endif
+    {
+#if Z_FEATURE_LINK_TCP == 1 || Z_FEATURE_LINK_TLS == 1
+        ret = _z_tcp_accept(&listen_socket, &con_socket);
+#endif
+    }
     if (ret != _Z_RES_OK) {
         if (ret == _Z_ERR_INVALID) {
             _Z_INFO("Accept socket was closed");

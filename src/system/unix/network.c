@@ -32,11 +32,17 @@
 #include "zenoh-pico/collections/string.h"
 #include "zenoh-pico/config.h"
 #include "zenoh-pico/link/transport/socket.h"
+#if Z_FEATURE_LINK_CAN == 1
+#include "zenoh-pico/link/transport/can.h"
+#endif
 #include "zenoh-pico/system/platform.h"
 #include "zenoh-pico/utils/logging.h"
 #include "zenoh-pico/utils/pointers.h"
 
 z_result_t _z_socket_set_blocking(const _z_sys_net_socket_t *sock, bool blocking) {
+#if Z_FEATURE_LINK_CAN == 1
+    _z_can_set_blocking(sock, blocking);
+#endif
     int flags = fcntl(sock->_fd, F_GETFL, 0);
     if (flags == -1) {
         _Z_ERROR_RETURN(_Z_ERR_GENERIC);
@@ -48,6 +54,12 @@ z_result_t _z_socket_set_blocking(const _z_sys_net_socket_t *sock, bool blocking
 }
 
 void _z_socket_close(_z_sys_net_socket_t *sock) {
+#if Z_FEATURE_LINK_CAN == 1
+    if (sock->_can != NULL) {
+        _z_can_close(sock);
+        return;
+    }
+#endif
     if (sock->_fd >= 0) {
         shutdown(sock->_fd, SHUT_RDWR);
         close(sock->_fd);
