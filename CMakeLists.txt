@@ -333,6 +333,7 @@ set(Z_FEATURE_LINK_BLUETOOTH 0 CACHE STRING "Toggle Bluetooth links")
 set(Z_FEATURE_LINK_WS 0 CACHE STRING "Toggle WebSocket links")
 set(Z_FEATURE_LINK_SERIAL 0 CACHE STRING "Toggle Serial links")
 set(Z_FEATURE_LINK_SERIAL_USB 0 CACHE STRING "Toggle Serial USB links")
+set(Z_FEATURE_LINK_CAN 0 CACHE STRING "Toggle CAN FD links")
 set(Z_FEATURE_LINK_TLS 0 CACHE STRING "Toggle TLS links")
 set(Z_FEATURE_SCOUTING 1 CACHE STRING "Toggle UDP scouting")
 set(Z_FEATURE_LINK_UDP_MULTICAST 1 CACHE STRING "Toggle UDP multicast links")
@@ -416,6 +417,7 @@ message(STATUS "Building with feature config:\n\
 * AUTO_RECONNECT: ${Z_FEATURE_AUTO_RECONNECT}\n\
 * MATCHING: ${Z_FEATURE_MATCHING}\n\
 * RAWETH: ${Z_FEATURE_RAWETH_TRANSPORT}\n\
+* LINK CAN: ${Z_FEATURE_LINK_CAN}\n\
 * ADMIN SPACE: ${Z_FEATURE_ADMIN_SPACE}")
 
 configure_file(
@@ -549,6 +551,7 @@ file(GLOB LinkSources
   "src/link/multicast/*.c"
   "src/link/unicast/*.c"
   "src/link/transport/common/*.c"
+  "src/link/transport/can/can_codec.c"
 )
 list(APPEND Sources ${LinkSources})
 list(APPEND Sources
@@ -907,6 +910,11 @@ if(UNIX OR MSVC)
     add_test(z_variant_template_test ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_variant_template_test)
     add_test(z_test_fragment_decode_error_transport_zbuf ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_test_fragment_decode_error_transport_zbuf)
     add_test(z_test_fragment_reliability ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_test_fragment_reliability)
+    if(Z_FEATURE_LINK_CAN)
+      add_executable(z_can_codec_test ${PROJECT_SOURCE_DIR}/tests/z_can_codec_test.c)
+      target_link_libraries(z_can_codec_test zenohpico::lib)
+      add_test(z_can_codec_test ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_can_codec_test)
+    endif()
     if(UNIX)
       add_test(z_package_mylinux_test bash ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/package_mylinux.sh)
       add_test(z_package_myrtos_configure_test bash ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/package_myrtos.sh)

@@ -26,6 +26,7 @@ configure_zenoh_feature(CONFIG_ZENOH_PICO_LINK_UDP_UNICAST)
 configure_zenoh_feature(CONFIG_ZENOH_PICO_LINK_UDP_MULTICAST)
 configure_zenoh_feature(CONFIG_ZENOH_PICO_SCOUTING)
 configure_zenoh_feature(CONFIG_ZENOH_PICO_LINK_WS)
+configure_zenoh_feature(CONFIG_ZENOH_PICO_LINK_CAN)
 
 
 file(GLOB_RECURSE Sources

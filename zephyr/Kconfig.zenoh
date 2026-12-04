@@ -65,6 +65,13 @@ config ZENOH_PICO_LINK_WS
 	help
 	  WS Link
 
+config ZENOH_PICO_LINK_CAN
+	bool "CAN FD Link"
+	depends on CAN && CAN_FD_MODE
+	help
+	  Zenoh over a CAN FD bus: unicast (connect) and multicast (listen)
+	  links, with link-level segmentation and node ID allocation.
+
 config ZENOH_PICO_THREADS_NUM
 	int "Number of preallocated pthread stacks"
 	depends on ZENOH_PICO_MULTI_THREAD
