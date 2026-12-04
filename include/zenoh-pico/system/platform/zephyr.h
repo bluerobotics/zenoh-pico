@@ -59,6 +59,9 @@ typedef struct {
         const struct device *_serial;
 #endif
     };
+#if Z_FEATURE_LINK_CAN == 1
+    void *_can;  // Pointer to _z_can_ctx_t, on a CAN socket
+#endif
 } _z_sys_net_socket_t;
 
 typedef struct {

@@ -121,6 +121,11 @@ z_result_t _z_can_dev_recv(const _z_sys_net_socket_t *sock, uint32_t *id, uint8_
                            int32_t timeout_ms);
 // The default unique ID of this device.
 void _z_can_dev_default_uid(uint8_t uid[_Z_CAN_UID_SIZE]);
+#if defined(ZENOH_ZEPHYR)
+// Whether a datagram or frame is waiting, for platforms whose CAN sockets have
+// no file descriptor to wait on.
+bool _z_can_dev_readable(const _z_sys_net_socket_t *sock);
+#endif
 
 /*------------------ Link ------------------*/
 typedef enum {

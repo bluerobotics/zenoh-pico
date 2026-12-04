@@ -15,24 +15,39 @@
 
 #if defined(ZENOH_ZEPHYR)
 
-#include <fcntl.h>
-#include <netdb.h>
 #include <stdbool.h>
 #include <stddef.h>
+
+#include "zenoh-pico/system/common/platform.h"
+
+#if defined(ZP_PLATFORM_SOCKET_LINKS_ENABLED)
+#include <fcntl.h>
+#include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/socket.h>
 #include <zephyr/posix/sys/select.h>
+#endif
 
 #include "zenoh-pico/collections/string.h"
 #include "zenoh-pico/config.h"
 #include "zenoh-pico/link/transport/socket.h"
+#if Z_FEATURE_LINK_CAN == 1
+#include "zenoh-pico/link/transport/can.h"
+#endif
 #include "zenoh-pico/system/platform.h"
 #include "zenoh-pico/utils/logging.h"
 #include "zenoh-pico/utils/pointers.h"
 
 z_result_t _z_socket_set_blocking(const _z_sys_net_socket_t *sock, bool blocking) {
+#if Z_FEATURE_LINK_CAN == 1
+    if (sock->_can != NULL) {
+        _z_can_set_blocking(sock, blocking);
+        return _Z_RES_OK;
+    }
+#endif
+#if defined(ZP_PLATFORM_SOCKET_LINKS_ENABLED)
     int flags = fcntl(sock->_fd, F_GETFL, 0);
     if (flags == -1) {
         _Z_ERROR_RETURN(_Z_ERR_GENERIC);
@@ -41,16 +56,63 @@ z_result_t _z_socket_set_blocking(const _z_sys_net_socket_t *sock, bool blocking
         _Z_ERROR_RETURN(_Z_ERR_GENERIC);
     }
     return _Z_RES_OK;
+#else
+    _ZP_UNUSED(blocking);
+    _Z_ERROR_RETURN(_Z_ERR_GENERIC);
+#endif
 }
 
 void _z_socket_close(_z_sys_net_socket_t *sock) {
+#if Z_FEATURE_LINK_CAN == 1
+    if (sock->_can != NULL) {
+        _z_can_close(sock);
+        return;
+    }
+#endif
+#if defined(ZP_PLATFORM_SOCKET_LINKS_ENABLED)
     if (sock->_fd >= 0) {
         close(sock->_fd);
         sock->_fd = -1;
     }
+#endif
 }
 
+#if Z_FEATURE_LINK_CAN == 1
+// CAN sockets have no file descriptor: poll their receive queues.
+static z_result_t _z_socket_wait_readable_can(_z_socket_wait_iter_t *iter, uint32_t timeout_ms) {
+    z_clock_t start = z_clock_now();
+    for (;;) {
+        bool has_data = false;
+        _z_socket_wait_iter_reset(iter);
+        while (_z_socket_wait_iter_next(iter)) {
+            bool ready = _z_can_dev_readable(_z_socket_wait_iter_get_socket(iter));
+            _z_socket_wait_iter_set_ready(iter, ready);
+            has_data |= ready;
+        }
+        if (has_data) {
+            return _Z_RES_OK;
+        }
+        if (z_clock_elapsed_ms(&start) >= timeout_ms) {
+            return _Z_NO_DATA_PROCESSED;
+        }
+        z_sleep_ms(1);
+    }
+}
+#endif
+
 z_result_t _z_socket_wait_readable(_z_socket_wait_iter_t *iter, uint32_t timeout_ms) {
+#if Z_FEATURE_LINK_CAN == 1
+    _z_socket_wait_iter_reset(iter);
+    if (_z_socket_wait_iter_next(iter) && (_z_socket_wait_iter_get_socket(iter)->_can != NULL)) {
+        // A session's sockets are all of its link's type.
+        return _z_socket_wait_readable_can(iter, timeout_ms);
+    }
+#endif
+#if !defined(ZP_PLATFORM_SOCKET_LINKS_ENABLED)
+    _ZP_UNUSED(iter);
+    _ZP_UNUSED(timeout_ms);
+    return _Z_NO_DATA_PROCESSED;
+#else
     fd_set read_fds;
     int max_fd = 0;
     bool has_sockets = false;
@@ -93,6 +155,7 @@ z_result_t _z_socket_wait_readable(_z_socket_wait_iter_t *iter, uint32_t timeout
     }
 
     return has_data ? _Z_RES_OK : _Z_NO_DATA_PROCESSED;
+#endif
 }
 
 #if Z_FEATURE_LINK_BLUETOOTH == 1
