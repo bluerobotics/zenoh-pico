@@ -297,7 +297,10 @@ static void *monitor_main(void *arg) {
                 continue;
             }
             uint8_t payload[_Z_CAN_ALLOC_SIZE];
-            size_t plen = _z_can_alloc_encode(payload, _Z_CAN_MSG_ALLOC_RESPONSE, uid, assigned_node);
+            // Answer the second request with a static node ID, which the client
+            // must ignore, and the next ones with a dynamic one.
+            uint16_t node_id = (allocations == 2) ? 100u : assigned_node;
+            size_t plen = _z_can_alloc_encode(payload, _Z_CAN_MSG_ALLOC_RESPONSE, uid, node_id);
             struct canfd_frame out;
             memset(&out, 0, sizeof(out));
             out.can_id = _z_can_id_alloc_response(64);
@@ -396,8 +399,8 @@ static int case_compact_client(void) {
     monitor_stop = true;
     pthread_join(monitor, NULL);
     close(fd);
-    if (allocations < 2) {
-        fprintf(stderr, "the client did not retry its node ID request (%d requests)\n", allocations);
+    if (allocations < 3) {
+        fprintf(stderr, "the client did not keep requesting a node ID (%d requests)\n", allocations);
         ret = 1;
     }
     if (!saw_compact_c2r || !saw_compact_r2c) {

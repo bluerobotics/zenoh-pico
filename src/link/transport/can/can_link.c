@@ -485,11 +485,12 @@ static z_result_t _z_can_allocate(const char *iface, const _z_can_cfg_t *cfg, co
             uint16_t assigned = 0;
             if (_z_can_alloc_decode(dgram, dlen, &msg, ruid, &assigned) && (msg == _Z_CAN_MSG_ALLOC_RESPONSE) &&
                 (memcmp(ruid, uid, _Z_CAN_UID_SIZE) == 0)) {
-                if ((assigned >= _Z_CAN_NODE_DYN_MIN) && (assigned < _Z_CAN_NODE_ROUTER)) {
+                if ((assigned >= _Z_CAN_NODE_DYN_MIN) && (assigned <= _Z_CAN_NODE_DYN_MAX)) {
                     *node = (uint8_t)assigned;
                     ret = _Z_RES_OK;
                 } else {
-                    _Z_WARN("CAN: ignoring an allocation of invalid node ID %u", (unsigned)assigned);
+                    // Only the dynamic pool may be allocated: keep requesting.
+                    _Z_WARN("CAN: ignoring an allocation of node ID %u, outside the dynamic pool", (unsigned)assigned);
                 }
             }
         }
