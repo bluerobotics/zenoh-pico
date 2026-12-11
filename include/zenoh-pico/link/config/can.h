@@ -31,11 +31,16 @@ extern "C" {
 //   can/<iface>             listen: accept unicast sessions addressed to this node
 //   can/<iface>:multicast   listen: join the bus's multicast transport
 //
+// A node that listens on can/<iface> with id=127 is the bus router: it sends
+// the bus router beacon every second. A gateway is typically
+//   listen can/<iface>#id=127;allocator=true
+//
 // Endpoint configuration, after '#':
 //   id=auto|64-127   This node's ID: `auto` (default) requests a dynamic ID from
 //                    the bus's allocator, 64-127 is a static ID
 //   uid=<32 hex>     This node's 16 byte unique ID. Default: platform-specific
-//   allocator=true   Not supported by zenoh-pico
+//   allocator=true   Make this node the bus's node ID allocator. Needs a static
+//                    ID and Z_FEATURE_MULTI_THREAD. One node per bus.
 //   bitrate=<n>      Arbitration bit rate, where the platform configures it
 //   dbitrate=<n>     Data bit rate, where the platform configures it
 

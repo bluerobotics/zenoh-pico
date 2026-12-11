@@ -375,4 +375,69 @@ bool _z_can_alloc_decode(const uint8_t *data, size_t len, uint8_t *msg, uint8_t 
     return true;
 }
 
+/*------------------ Allocator ------------------*/
+void _z_can_allocator_init(_z_can_allocator_t *a, uint8_t own) {
+    memset(a, 0, sizeof(*a));
+    a->_own = own;
+}
+
+void _z_can_allocator_heard(_z_can_allocator_t *a, uint8_t node, uint32_t now_ms) {
+    if ((node == 0u) || (node > _Z_CAN_NODE_MAX)) {
+        return;
+    }
+    _z_can_alloc_entry_t *e = &a->_nodes[node];
+    e->_active = true;
+    e->_heard = true;
+    e->_last = now_ms;
+}
+
+bool _z_can_allocator_in_use(const _z_can_allocator_t *a, uint8_t node, uint32_t now_ms) {
+    if (node == a->_own) {
+        return true;
+    }
+    const _z_can_alloc_entry_t *e = &a->_nodes[node];
+    return e->_active && ((uint32_t)(now_ms - e->_last) < _Z_CAN_ID_HOLD_MS);
+}
+
+bool _z_can_allocator_request(_z_can_allocator_t *a, const uint8_t uid[_Z_CAN_UID_SIZE], uint16_t preferred,
+                              uint32_t now_ms, uint8_t *node) {
+    for (uint8_t n = _Z_CAN_NODE_DYN_MIN; n <= _Z_CAN_NODE_DYN_MAX; n++) {
+        _z_can_alloc_entry_t *e = &a->_nodes[n];
+        if (!e->_has_uid || (memcmp(e->_uid, uid, _Z_CAN_UID_SIZE) != 0)) {
+            continue;
+        }
+        if (!e->_heard && _z_can_allocator_in_use(a, n, now_ms)) {
+            // A repeat: the response was lost.
+            e->_last = now_ms;
+            *node = n;
+            return true;
+        }
+        // A restarted device (or a stale assignment): its old node ID stays in
+        // use until it has been quiet for the hold time.
+        e->_has_uid = false;
+    }
+
+    uint8_t chosen = 0;
+    if ((preferred >= _Z_CAN_NODE_DYN_MIN) && (preferred <= _Z_CAN_NODE_DYN_MAX) &&
+        !_z_can_allocator_in_use(a, (uint8_t)preferred, now_ms)) {
+        chosen = (uint8_t)preferred;
+    }
+    for (uint8_t n = _Z_CAN_NODE_DYN_MIN; (chosen == 0u) && (n <= _Z_CAN_NODE_DYN_MAX); n++) {
+        if (!_z_can_allocator_in_use(a, n, now_ms)) {
+            chosen = n;
+        }
+    }
+    if (chosen == 0u) {
+        return false;
+    }
+    _z_can_alloc_entry_t *e = &a->_nodes[chosen];
+    e->_active = true;
+    e->_heard = false;
+    e->_last = now_ms;
+    e->_has_uid = true;
+    memcpy(e->_uid, uid, _Z_CAN_UID_SIZE);
+    *node = chosen;
+    return true;
+}
+
 #endif /* Z_FEATURE_LINK_CAN == 1 */

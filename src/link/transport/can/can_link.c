@@ -98,6 +98,7 @@ typedef struct {
     uint8_t _id;  // 0 for auto
     bool _has_uid;
     uint8_t _uid[_Z_CAN_UID_SIZE];
+    bool _allocator;
     uint32_t _bitrate;
     uint32_t _dbitrate;
 } _z_can_cfg_t;
@@ -131,8 +132,14 @@ static z_result_t _z_can_parse_config(const _z_str_intmap_t *config, _z_can_cfg_
         cfg->_has_uid = true;
     }
     v = _z_str_intmap_get(config, CAN_CONFIG_ALLOCATOR_KEY);
-    if ((v != NULL) && (strcmp(v, "false") != 0)) {
-        _Z_ERROR("CAN: zenoh-pico cannot be the bus's ID allocator");
+    if ((v != NULL) && (strcmp(v, "true") == 0)) {
+        if (cfg->_id == 0u) {
+            _Z_ERROR("CAN: the bus's ID allocator needs a static node ID (id=64-127)");
+            _Z_ERROR_RETURN(_Z_ERR_CONFIG_INVALID_VALUE);
+        }
+        cfg->_allocator = true;
+    } else if ((v != NULL) && (strcmp(v, "false") != 0)) {
+        _Z_ERROR("CAN: allocator must be 'true' or 'false', not '%s'", v);
         _Z_ERROR_RETURN(_Z_ERR_CONFIG_INVALID_VALUE);
     }
     v = _z_str_intmap_get(config, CAN_CONFIG_BITRATE_KEY);
@@ -164,7 +171,12 @@ static _z_can_ctx_t *_z_can_ctx_new(const char *iface, _z_can_mode_t mode, uint8
     return ctx;
 }
 
+static void _z_can_service_release(const char *iface, uint8_t roles);
+
 static void _z_can_ctx_free(_z_can_ctx_t *ctx) {
+    if (ctx->_service_roles != 0u) {
+        _z_can_service_release(ctx->_iface, ctx->_service_roles);
+    }
     if (ctx->_listener != NULL) {
         ctx->_listener->_sessions[ctx->_peer] = 0;
     }
@@ -419,9 +431,15 @@ z_result_t _z_can_accept(const _z_sys_net_socket_t *listener, _z_sys_net_socket_
 
 /*------------------ This node's ID ------------------*/
 // The node ID of this process on each interface, shared by all its links there.
+typedef struct _z_can_service_t _z_can_service_t;
+
 typedef struct {
     char _iface[_Z_CAN_IFACE_MAX];
     uint8_t _node;
+    // The bus services this process runs on the interface, and how many links want each.
+    _z_can_service_t *_service;
+    uint8_t _allocator_refs;
+    uint8_t _beacon_refs;
 } _z_can_iface_t;
 
 static _z_can_iface_t _z_can_ifaces[Z_CAN_MAX_IFACES];
@@ -566,6 +584,175 @@ static z_result_t _z_can_node_id(const char *iface, const _z_can_cfg_t *cfg, uin
     return _Z_RES_OK;
 }
 
+/*------------------ Bus services: allocator and beacon ------------------*/
+// A process runs at most one of each per interface, whichever of its links
+// asks for them: the allocator for a link with allocator=true, the beacon for
+// a link listening as the bus router (node 127). They share a thread and a
+// socket that hears the whole bus.
+#define _Z_CAN_ROLE_ALLOCATOR 0x01u
+#define _Z_CAN_ROLE_BEACON 0x02u
+
+#if Z_FEATURE_MULTI_THREAD == 1
+struct _z_can_service_t {
+    _z_sys_net_socket_t _sock;
+    _z_task_t _task;
+    volatile bool _stop;
+    volatile uint8_t _roles;
+    uint8_t _own;
+    z_clock_t _origin;
+    _z_can_allocator_t _allocator;
+};
+
+static void _z_can_service_frame(_z_can_service_t *svc, uint32_t id, const uint8_t *frame, size_t flen, uint32_t now) {
+    _z_can_id_fields_t f;
+    if (!_z_can_id_parse(id, &f)) {
+        return;
+    }
+    if ((f._type != _Z_CAN_FRAME_ALLOC) || f._dir) {
+        _z_can_allocator_heard(&svc->_allocator, f._src, now);
+        return;
+    }
+    if (((svc->_roles & _Z_CAN_ROLE_ALLOCATOR) == 0u) || (now < (uint32_t)Z_CAN_ALLOCATOR_WARMUP_MS)) {
+        return;
+    }
+    // A node ID request: always a single-frame datagram.
+    _z_can_rx_t rx;
+    _z_can_rx_init(&rx, NULL, 0, 0);
+    const uint8_t *dgram = NULL;
+    size_t dlen = 0;
+    uint8_t msg = 0;
+    uint8_t uid[_Z_CAN_UID_SIZE];
+    uint16_t preferred = 0;
+    if ((_z_can_rx_frame(&rx, id, frame, flen, &dgram, &dlen) != _Z_CAN_RX_DONE) ||
+        !_z_can_alloc_decode(dgram, dlen, &msg, uid, &preferred) || (msg != _Z_CAN_MSG_ALLOC_REQUEST) ||
+        (_z_can_id_alloc_request(uid) != id)) {
+        return;
+    }
+    uint8_t node = 0;
+    if (!_z_can_allocator_request(&svc->_allocator, uid, preferred, now, &node)) {
+        _Z_WARN("CAN: no free node ID to allocate");
+        return;
+    }
+    uint8_t payload[_Z_CAN_ALLOC_SIZE];
+    size_t plen = _z_can_alloc_encode(payload, _Z_CAN_MSG_ALLOC_RESPONSE, uid, node);
+    if (_z_can_send_datagram(&svc->_sock, _z_can_id_alloc_response(svc->_own), payload, plen) == _Z_RES_OK) {
+        _Z_DEBUG("CAN: allocated node ID %u", (unsigned)node);
+    }
+}
+
+static void *_z_can_service_main(void *arg) {
+    _z_can_service_t *svc = (_z_can_service_t *)arg;
+    uint32_t next_beacon = 0;
+    while (!svc->_stop) {
+        uint32_t now = (uint32_t)z_clock_elapsed_ms(&svc->_origin);
+        uint32_t wait = 100;
+        if ((svc->_roles & _Z_CAN_ROLE_BEACON) != 0u) {
+            if ((int32_t)(now - next_beacon) >= 0) {
+                uint8_t flags = ((svc->_roles & _Z_CAN_ROLE_ALLOCATOR) != 0u) ? _Z_CAN_BEACON_FLAG_ALLOCATOR : 0u;
+                uint8_t payload[_Z_CAN_BEACON_SIZE];
+                size_t plen = _z_can_beacon_encode(payload, flags);
+                (void)_z_can_send_datagram(&svc->_sock, _z_can_id_beacon(), payload, plen);
+                next_beacon = now + Z_CAN_BEACON_INTERVAL_MS;
+            }
+            uint32_t to_beacon = next_beacon - now;
+            if (to_beacon < wait) {
+                wait = to_beacon;
+            }
+        }
+        uint32_t id = 0;
+        uint8_t frame[_Z_CAN_FRAME_MAX];
+        size_t flen = sizeof(frame);
+        z_result_t ret = _z_can_dev_recv(&svc->_sock, &id, frame, &flen, (int32_t)wait);
+        if (ret == _Z_RES_OK) {
+            _z_can_service_frame(svc, id, frame, flen, (uint32_t)z_clock_elapsed_ms(&svc->_origin));
+        } else if (ret != _Z_NO_DATA_PROCESSED) {
+            z_sleep_ms(wait);
+        }
+    }
+    return NULL;
+}
+
+static z_result_t _z_can_service_acquire(const char *iface, const _z_can_cfg_t *cfg, uint8_t own, uint8_t roles) {
+    _z_can_iface_t *entry = _z_can_iface_find(iface);
+    if (entry == NULL) {
+        _Z_ERROR_RETURN(_Z_ERR_INVALID);
+    }
+    if (entry->_service == NULL) {
+        _z_can_service_t *svc = (_z_can_service_t *)z_malloc(sizeof(_z_can_service_t));
+        if (svc == NULL) {
+            _Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        }
+        memset(svc, 0, sizeof(*svc));
+        svc->_own = own;
+        svc->_roles = roles;
+        svc->_origin = z_clock_now();
+        _z_can_allocator_init(&svc->_allocator, own);
+        z_result_t ret = _z_can_raw_open(&svc->_sock, iface, cfg, 0, 0);
+        if (ret == _Z_RES_OK) {
+            ret = _z_task_init(&svc->_task, NULL, _z_can_service_main, svc);
+            if (ret != _Z_RES_OK) {
+                _z_can_close(&svc->_sock);
+            }
+        }
+        if (ret != _Z_RES_OK) {
+            z_free(svc);
+            _Z_ERROR("CAN: cannot start the bus services on '%s'", iface);
+            return ret;
+        }
+        entry->_service = svc;
+    }
+    if ((roles & _Z_CAN_ROLE_ALLOCATOR) != 0u) {
+        entry->_allocator_refs++;
+    }
+    if ((roles & _Z_CAN_ROLE_BEACON) != 0u) {
+        entry->_beacon_refs++;
+    }
+    entry->_service->_roles = (uint8_t)(((entry->_allocator_refs > 0u) ? _Z_CAN_ROLE_ALLOCATOR : 0u) |
+                                        ((entry->_beacon_refs > 0u) ? _Z_CAN_ROLE_BEACON : 0u));
+    _Z_INFO("CAN: node %u on '%s' runs the%s%s", (unsigned)own, iface,
+            ((roles & _Z_CAN_ROLE_ALLOCATOR) != 0u) ? " allocator" : "",
+            ((roles & _Z_CAN_ROLE_BEACON) != 0u) ? " bus router beacon" : "");
+    return _Z_RES_OK;
+}
+
+static void _z_can_service_release(const char *iface, uint8_t roles) {
+    _z_can_iface_t *entry = _z_can_iface_find(iface);
+    if ((entry == NULL) || (entry->_service == NULL)) {
+        return;
+    }
+    if (((roles & _Z_CAN_ROLE_ALLOCATOR) != 0u) && (entry->_allocator_refs > 0u)) {
+        entry->_allocator_refs--;
+    }
+    if (((roles & _Z_CAN_ROLE_BEACON) != 0u) && (entry->_beacon_refs > 0u)) {
+        entry->_beacon_refs--;
+    }
+    _z_can_service_t *svc = entry->_service;
+    svc->_roles = (uint8_t)(((entry->_allocator_refs > 0u) ? _Z_CAN_ROLE_ALLOCATOR : 0u) |
+                            ((entry->_beacon_refs > 0u) ? _Z_CAN_ROLE_BEACON : 0u));
+    if (svc->_roles == 0u) {
+        svc->_stop = true;
+        (void)_z_task_join(&svc->_task);
+        _z_can_close(&svc->_sock);
+        z_free(svc);
+        entry->_service = NULL;
+    }
+}
+#else
+static z_result_t _z_can_service_acquire(const char *iface, const _z_can_cfg_t *cfg, uint8_t own, uint8_t roles) {
+    _ZP_UNUSED(iface);
+    _ZP_UNUSED(cfg);
+    _ZP_UNUSED(own);
+    _ZP_UNUSED(roles);
+    _Z_ERROR("CAN: the allocator and the bus router beacon need Z_FEATURE_MULTI_THREAD");
+    _Z_ERROR_RETURN(_Z_ERR_CONFIG_INVALID_VALUE);
+}
+
+static void _z_can_service_release(const char *iface, uint8_t roles) {
+    _ZP_UNUSED(iface);
+    _ZP_UNUSED(roles);
+}
+#endif
+
 z_result_t _z_can_open(_z_sys_net_socket_t *sock, const _z_endpoint_t *ep, _z_can_mode_t mode, uint8_t peer) {
     char iface[_Z_CAN_IFACE_MAX];
     uint8_t kind = 0;
@@ -604,7 +791,20 @@ z_result_t _z_can_open(_z_sys_net_socket_t *sock, const _z_endpoint_t *ep, _z_ca
             _z_can_setup_multicast(ctx);
             break;
     }
-    return _z_can_ctx_open(sock, ctx, &cfg);
+    _Z_RETURN_IF_ERR(_z_can_ctx_open(sock, ctx, &cfg));
+
+    uint8_t roles =
+        (uint8_t)((cfg._allocator ? _Z_CAN_ROLE_ALLOCATOR : 0u) |
+                  (((mode == _Z_CAN_MODE_LISTEN) && (own == _Z_CAN_NODE_ROUTER)) ? _Z_CAN_ROLE_BEACON : 0u));
+    if (roles != 0u) {
+        z_result_t ret = _z_can_service_acquire(iface, &cfg, own, roles);
+        if (ret != _Z_RES_OK) {
+            _z_can_close(sock);
+            return ret;
+        }
+        ctx->_service_roles = roles;
+    }
+    return _Z_RES_OK;
 }
 
 #endif /* Z_FEATURE_LINK_CAN == 1 */

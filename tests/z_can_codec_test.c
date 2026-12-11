@@ -366,8 +366,69 @@ static void test_receiver_rules(void) {
     CHECK(out_len == sizeof(big) && memcmp(out, big, sizeof(big)) == 0);
 }
 
+/*------------------ Allocator ------------------*/
+static void test_allocator(void) {
+    static _z_can_allocator_t a;
+    uint8_t uid_a[16], uid_b[16], uid_c[16];
+    memset(uid_a, 0xA0, 16);
+    memset(uid_b, 0xB0, 16);
+    memset(uid_c, 0xC0, 16);
+    uint8_t node = 0;
+    const uint32_t t0 = 0xFFFFF000u;  // Close to wrapping, which must not matter
+
+    _z_can_allocator_init(&a, 64);
+    CHECK(_z_can_allocator_in_use(&a, 64, t0));
+
+    // The lowest free node ID, then the same one for a repeated request.
+    CHECK(_z_can_allocator_request(&a, uid_a, 0, t0, &node) && node == 1);
+    CHECK(_z_can_allocator_request(&a, uid_a, 0, t0 + 700, &node) && node == 1);
+    CHECK(_z_can_allocator_request(&a, uid_b, 0, t0 + 800, &node) && node == 2);
+
+    // A free preferred node ID is honoured; a static or used one is not.
+    CHECK(_z_can_allocator_request(&a, uid_c, 10, t0 + 900, &node) && node == 10);
+    memset(uid_c, 0xC1, 16);
+    CHECK(_z_can_allocator_request(&a, uid_c, 1, t0 + 900, &node) && node == 3);
+    memset(uid_c, 0xC2, 16);
+    CHECK(_z_can_allocator_request(&a, uid_c, 100, t0 + 900, &node) && node == 4);
+
+    // Node 1 is heard: a request from uid_a now is a restarted device, which
+    // gets another ID while 1 stays in use.
+    _z_can_allocator_heard(&a, 1, t0 + 1000);
+    CHECK(_z_can_allocator_request(&a, uid_a, 0, t0 + 2000, &node) && node == 5);
+    CHECK(_z_can_allocator_in_use(&a, 1, t0 + 2000));
+    // ...and again: 5 has not been heard, so this is a repeat.
+    CHECK(_z_can_allocator_request(&a, uid_a, 0, t0 + 2500, &node) && node == 5);
+
+    // Node 1 is free again 30 s after it was last heard, not before.
+    CHECK(_z_can_allocator_in_use(&a, 1, t0 + 1000 + 29999));
+    CHECK(!_z_can_allocator_in_use(&a, 1, t0 + 1000 + 30000));
+    memset(uid_c, 0xC3, 16);
+    CHECK(_z_can_allocator_request(&a, uid_c, 0, t0 + 1000 + 30000, &node) && node == 1);
+
+    // An assignment never heard from expires after the hold time too.
+    CHECK(!_z_can_allocator_in_use(&a, 2, t0 + 800 + 30000));
+
+    // Static IDs heard on the bus are in use, and never handed out anyway.
+    _z_can_allocator_heard(&a, 100, t0);
+    CHECK(_z_can_allocator_in_use(&a, 100, t0 + 10));
+
+    // A full pool: no answer.
+    _z_can_allocator_init(&a, 127);
+    for (uint8_t n = 1; n <= 63; n++) {
+        _z_can_allocator_heard(&a, n, 5000);
+    }
+    CHECK(!_z_can_allocator_request(&a, uid_a, 0, 6000, &node));
+    // Until one goes quiet.
+    _z_can_allocator_init(&a, 127);
+    for (uint8_t n = 1; n <= 63; n++) {
+        _z_can_allocator_heard(&a, n, (n == 42) ? 1000u : 20000u);
+    }
+    CHECK(_z_can_allocator_request(&a, uid_a, 0, 31000, &node) && node == 42);
+}
+
 int main(void) {
     test_crc();
+    test_allocator();
     test_identifiers();
     test_frames();
     test_messages();

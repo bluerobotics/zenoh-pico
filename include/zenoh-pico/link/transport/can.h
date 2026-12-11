@@ -57,6 +57,17 @@ extern "C" {
 #define Z_CAN_MAX_IFACES 2
 #endif
 
+// A bus router or allocator hears the bus this long before it answers node ID
+// requests, so that it knows the node IDs in use (Zenoh sessions send at least
+// a KeepAlive every lease/4, 2.5 s by default) when it starts or restarts.
+#ifndef Z_CAN_ALLOCATOR_WARMUP_MS
+#define Z_CAN_ALLOCATOR_WARMUP_MS 3000
+#endif
+// Interval between bus router beacons.
+#ifndef Z_CAN_BEACON_INTERVAL_MS
+#define Z_CAN_BEACON_INTERVAL_MS 1000
+#endif
+
 #define _Z_CAN_IFACE_MAX 16  // Interface name, including the terminating NUL
 
 /*------------------ Socket context ------------------*/
@@ -95,6 +106,8 @@ typedef struct _z_can_ctx_t {
     uint8_t *_pending;
     size_t _pending_len;
     void *_plat;  // Platform state
+    // The bus services (allocator, beacon) this socket keeps running.
+    uint8_t _service_roles;
     char _iface[_Z_CAN_IFACE_MAX];
 } _z_can_ctx_t;
 

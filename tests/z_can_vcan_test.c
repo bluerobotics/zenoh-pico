@@ -229,6 +229,11 @@ static volatile int allocations = 0;
 static volatile bool saw_compact_c2r = false;
 static volatile bool saw_compact_r2c = false;
 static uint8_t assigned_node = 5;
+static volatile bool monitor_allocates = true;
+static volatile int beacons = 0;
+static volatile int beacons_allocator = 0;
+static volatile uint8_t responses_by_127[8];
+static volatile int nresponses_by_127 = 0;
 
 static int raw_socket(const char *name) {
     int fd = socket(PF_CAN, SOCK_RAW, CAN_RAW);
@@ -275,13 +280,28 @@ static void *monitor_main(void *arg) {
         if (!_z_can_id_parse(frame.can_id, &f)) {
             continue;
         }
-        if (f._type == _Z_CAN_FRAME_COMPACT) {
+        if ((f._type == _Z_CAN_FRAME_BEACON) && (f._src == 127)) {
+            uint8_t version = 0, flags = 0;
+            if ((frame.len >= 5) && _z_can_beacon_decode(&frame.data[2], frame.data[1], &version, &flags) &&
+                (version == _Z_CAN_PROTOCOL_VERSION)) {
+                beacons++;
+                if ((flags & _Z_CAN_BEACON_FLAG_ALLOCATOR) != 0) {
+                    beacons_allocator++;
+                }
+            }
+        } else if ((f._type == _Z_CAN_FRAME_ALLOC) && f._dir && (f._src == 127)) {
+            uint8_t msg, uid[16];
+            uint16_t node;
+            if (_z_can_alloc_decode(&frame.data[2], frame.data[1], &msg, uid, &node) && (nresponses_by_127 < 8)) {
+                responses_by_127[nresponses_by_127++] = (uint8_t)node;
+            }
+        } else if (f._type == _Z_CAN_FRAME_COMPACT) {
             if (f._dir) {
                 saw_compact_r2c = true;
             } else {
                 saw_compact_c2r = true;
             }
-        } else if ((f._type == _Z_CAN_FRAME_ALLOC) && !f._dir) {
+        } else if ((f._type == _Z_CAN_FRAME_ALLOC) && !f._dir && monitor_allocates) {
             const uint8_t *dgram;
             size_t dlen;
             if (_z_can_rx_frame(&rx, frame.can_id, frame.data, frame.len, &dgram, &dlen) != _Z_CAN_RX_DONE) {
@@ -410,6 +430,74 @@ static int case_compact_client(void) {
     return ret;
 }
 
+static int hold_client_role(void *arg) {
+    z_owned_session_t s;
+    if (open_session(&s, "client", NULL, (const char *)arg) < 0) {
+        fprintf(stderr, "[client] unable to open a session through the pico allocator\n");
+        return 1;
+    }
+    z_sleep_ms(3000);
+    z_drop(z_move(s));
+    return 0;
+}
+
+// zenoh-pico as the bus router and allocator: a gateway listening as node 127
+// with allocator=true beacons, hands out node IDs to two clients, and serves
+// them over compact unicast.
+static int case_pico_allocator(void) {
+    int fd = raw_socket(iface);
+    if (fd < 0) {
+        fprintf(stderr, "cannot open a raw socket on %s\n", iface);
+        return 1;
+    }
+    pthread_t monitor;
+    monitor_stop = false;
+    monitor_allocates = false;
+    pthread_create(&monitor, NULL, monitor_main, &fd);
+
+    snprintf(sub_listen, sizeof(sub_listen), "can/%s#id=127;allocator=true", iface);
+    snprintf(pub_connect, sizeof(pub_connect), "can/%s:127#id=auto;uid=101112131415161718191a1b1c1d1e1f", iface);
+    static char other_connect[96];
+    snprintf(other_connect, sizeof(other_connect), "can/%s:127#id=auto;uid=202122232425262728292a2b2c2d2e2f", iface);
+    role_t sub = {"peer", sub_listen, NULL, false};
+    role_t pub = {"client", NULL, pub_connect, true};
+
+    pid_t s = spawn(sub_role, (void *)&sub, 40);
+    z_sleep_ms(1500);
+    pid_t other = spawn(hold_client_role, other_connect, 30);
+    pid_t p = spawn(pub_role, (void *)&pub, 40);
+    int ret = wait_ok(p, "client publisher");
+    ret |= wait_ok(other, "second client");
+    ret |= wait_ok(s, "pico gateway");
+
+    monitor_stop = true;
+    pthread_join(monitor, NULL);
+    close(fd);
+    if ((beacons < 3) || (beacons_allocator != beacons)) {
+        fprintf(stderr, "beacons from 127: %d, with the allocator flag: %d\n", beacons, beacons_allocator);
+        ret = 1;
+    }
+    bool distinct = false;
+    for (int i = 0; i < nresponses_by_127; i++) {
+        if ((responses_by_127[i] < 1) || (responses_by_127[i] > 63)) {
+            fprintf(stderr, "the pico allocator handed out node ID %u\n", responses_by_127[i]);
+            ret = 1;
+        }
+        if (responses_by_127[i] != responses_by_127[0]) {
+            distinct = true;
+        }
+    }
+    if ((nresponses_by_127 < 2) || !distinct) {
+        fprintf(stderr, "expected two distinct allocations by node 127, saw %d\n", nresponses_by_127);
+        ret = 1;
+    }
+    if (!saw_compact_c2r || !saw_compact_r2c) {
+        fprintf(stderr, "no compact unicast frames seen (c2r %d, r2c %d)\n", saw_compact_c2r, saw_compact_r2c);
+        ret = 1;
+    }
+    return ret;
+}
+
 static int case_classic_rejected(void) {
     char locator[64];
     snprintf(locator, sizeof(locator), "can/%s:multicast#id=66", classic_iface);
@@ -489,6 +577,7 @@ int main(int argc, char **argv) {
         {"multicast pub/sub", case_multicast},
         {"unicast peer to peer, pub/sub and query", case_unicast_peer},
         {"compact unicast client with node ID allocation", case_compact_client},
+        {"zenoh-pico as bus router and allocator", case_pico_allocator},
         {"classic CAN interface rejected", case_classic_rejected},
         {"static node ID conflict", case_static_conflict},
     };

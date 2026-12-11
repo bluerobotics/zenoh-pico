@@ -202,6 +202,39 @@ size_t _z_can_alloc_encode(uint8_t out[_Z_CAN_ALLOC_SIZE], uint8_t msg, const ui
                            uint16_t node);
 bool _z_can_alloc_decode(const uint8_t *data, size_t len, uint8_t *msg, uint8_t uid[_Z_CAN_UID_SIZE], uint16_t *node);
 
+/*------------------ Allocator ------------------*/
+// The bus's node ID allocator, as a state machine with the time passed in, in
+// milliseconds from any origin (wrapping is handled).
+//
+// A node ID is in use from when it is assigned or heard until nothing has been
+// heard from it for _Z_CAN_ID_HOLD_MS. Only dynamic IDs are handed out, never
+// one in use. A repeated request from a unique ID whose node ID has not been
+// heard yet gets the same ID; one whose node ID has been heard is a restarted
+// device and gets another.
+#define _Z_CAN_ID_HOLD_MS 30000u
+
+typedef struct {
+    uint32_t _last;  // When last heard or assigned
+    bool _active;    // Heard or assigned at least once
+    bool _heard;     // Heard since assigned
+    bool _has_uid;   // Assigned to _uid by this allocator, not yet superseded
+    uint8_t _uid[_Z_CAN_UID_SIZE];
+} _z_can_alloc_entry_t;
+
+typedef struct {
+    _z_can_alloc_entry_t _nodes[_Z_CAN_NODE_MAX + 1u];
+    uint8_t _own;  // The allocator's own node ID, always in use
+} _z_can_allocator_t;
+
+void _z_can_allocator_init(_z_can_allocator_t *a, uint8_t own);
+// Records that a frame from `node` was heard on the bus.
+void _z_can_allocator_heard(_z_can_allocator_t *a, uint8_t node, uint32_t now_ms);
+bool _z_can_allocator_in_use(const _z_can_allocator_t *a, uint8_t node, uint32_t now_ms);
+// Handles a request. Returns true and the node ID to answer with, or false
+// when no node ID is free (the allocator does not answer).
+bool _z_can_allocator_request(_z_can_allocator_t *a, const uint8_t uid[_Z_CAN_UID_SIZE], uint16_t preferred,
+                              uint32_t now_ms, uint8_t *node);
+
 #endif /* Z_FEATURE_LINK_CAN == 1 */
 
 #ifdef __cplusplus
