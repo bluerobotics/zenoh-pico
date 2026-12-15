@@ -188,6 +188,9 @@ typedef struct {
     // Zenoh priority of the batch being built: the highest of its messages.
     uint8_t _tx_priority;
 #endif
+    // How the transport behaves: Z_WHATAMI_CLIENT (one peer, the one it connected to) or
+    // Z_WHATAMI_PEER (any number of peers). Set when the transport is created.
+    z_whatami_t _mode;
     // Here we assume the value is set only by the session _z_open
     // and after it only read by the transport tasks, so we don't need to make it atomic or protect it with mutexes.
     _z_transport_state_t _state;

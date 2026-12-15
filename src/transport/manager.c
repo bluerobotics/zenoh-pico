@@ -206,6 +206,9 @@ z_result_t _z_new_transport(_z_transport_t *zt, const _z_id_t *bs, const _z_stri
     } else {
         ret = _z_new_transport_peer(zt, locator, bs, peer_op, session_cfg, runtime);
     }
+    if (ret == _Z_RES_OK) {
+        _z_transport_get_common(zt)->_mode = (mode == Z_WHATAMI_CLIENT) ? Z_WHATAMI_CLIENT : Z_WHATAMI_PEER;
+    }
 
     return ret;
 }
