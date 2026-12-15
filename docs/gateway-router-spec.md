@@ -276,9 +276,12 @@ The gateway's own interests upstream exist only while a face below needs them.
 
 ## 8. Concurrency
 
-- Each transport has its own receive task, as in zenoh-pico today. Forwarding runs in the
-  receive task of the source transport.
-- Sending to a face takes that transport's transmit mutex, as `_z_send_n_msg` does today.
+- All of a session's tasks run on one executor thread, as in zenoh-pico today. One router
+  read task waits on the sockets of every transport at once and processes whichever is
+  ready, so a quiet transport never delays another. Forwarding runs in that task.
+- Sending to a face takes that transport's peer and transmit mutexes. Only the read task
+  holds one transport's locks (the source's) while taking another's; application threads
+  lock one transport at a time, so the locks cannot deadlock.
 - One mutex protects the routing table, the face tables and the pending tables. Route
   lookup happens under it; sending happens after it is released, from a short list of
   destinations and pre-encoded wire expressions.
@@ -315,33 +318,44 @@ connect = tcp/192.168.2.1:7447
 ### 11.1 Feature flag
 
 `Z_FEATURE_ROUTER`, off by default. It needs `Z_FEATURE_MULTI_THREAD`, `Z_FEATURE_UNICAST_PEER`,
-`Z_FEATURE_INTEREST`, and at least one link. Code for routing goes under `src/router/`.
+`Z_FEATURE_INTEREST`, `Z_FEATURE_PUBLICATION`, `Z_FEATURE_SUBSCRIPTION`, `Z_FEATURE_QUERY` and
+`Z_FEATURE_QUERYABLE`: the network-message encoder only has the cases for the features that
+are on, and the router re-encodes every kind of message. Code for routing goes under
+`src/session/router/`, which the CMake and Zephyr builds already pick up.
 
 ### 11.2 Several transports per session
 
-The largest change. A session holds exactly one transport (`_z_session_t._tp`), of one type.
-A router session holds up to `Z_ROUTER_MAX_TRANSPORTS` of them:
+A session holds exactly one transport (`_z_session_t._tp`), used in about 90 places. In peer
+mode, the extra peers of that transport share its link, buffers and sequence numbers, so a
+CAN bus and a TCP connection cannot share one transport. In router mode:
 
-- `_z_session_t` gets an array of transports when `Z_FEATURE_ROUTER` is on. Code that uses
-  `_tp` gets the transport through a helper, which for non-router sessions returns the single
-  transport, so client and peer builds are unchanged.
-- `_z_open` opens one transport per `listen` and `connect` endpoint and starts their tasks.
-- A listening CAN transport is already a unicast transport with a list of peers
-  (`_z_transport_unicast_t._peers`): each device is one peer, and so one bus face. The upstream
-  transport is a unicast client transport with a single peer.
+- `_tp` is the upstream: an ordinary client transport, opened by the existing client path.
+  `z_info`, the admin space, reconnection and the replay of the session's declarations keep
+  working unchanged.
+- Each `listen` endpoint is opened as a listening unicast transport in an array in the
+  session's router state. Each device is one peer of it, and so one bus face.
+- The read and lease tasks today decide between client and peer behaviour from the
+  session's mode. Each transport gets its own mode instead: client for the upstream, peer
+  behaviour (advertising `whatami = router`) for each bus.
 
-### 11.3 Hook
+### 11.3 Hooks
 
-Every transport hands received network messages, with their peer, to one function:
-`_z_handle_network_message` (`src/session/rx.c`). With `Z_FEATURE_ROUTER`, it calls the
-router's forwarding step first, then the existing local handling, which becomes the local face.
+The local face goes through the same paths as any other face:
 
-`_z_send_n_msg` already takes a target peer, which is what sending to one face needs.
+- Every transport hands received network messages, with their peer, to one function:
+  `_z_handle_network_message` (`src/session/rx.c`). In router mode it calls the router first,
+  which forwards to other faces and passes the message on to the existing local handling only
+  when the local face is in the route.
+- The session's own outgoing messages all go through `_z_send_n_msg`. In router mode it hands
+  them to the router as messages from the local face.
+- Sending to one face uses a helper that sends to one peer of any transport, factored out of
+  `_z_send_n_msg`.
 
 ### 11.4 Reuse
 
-- Network-message codec and the per-peer key-expression tables (`_z_transport_peer_common_t`).
-- Key-expression intersection and inclusion (`src/protocol/keyexpr.c`).
+- Network-message codec and the per-peer key-expression tables (`_z_transport_peer_common_t`,
+  resolved with `_z_get_keyexpr_from_wireexpr`).
+- Key-expression intersection and inclusion (`src/session/keyexpr.c`).
 - Interest handling (`src/session/interest.c`) for replies to current interests.
 - The CAN link's bus router role, allocator and beacon (`src/link/transport/can/can_link.c`).
 
@@ -353,16 +367,21 @@ router's forwarding step first, then the existing local handling, which becomes 
   liveliness tokens appearing and disappearing when a device leaves; no traffic on a bus for
   keys nobody there subscribes to.
 - Unit tests for the routing table and pending tables, with no transports.
-- On Zephyr: one board with two CAN FD controllers and Ethernet.
+- On Zephyr (phase 6): one board with two CAN FD controllers and Ethernet.
 
 ## 12. Phases
 
+0. Prerequisites: the feature flag, a mode per transport, `whatami = router` in handshakes,
+   sending to one peer of any transport, and two fixes (Del attachments are lost in the
+   codec; remote declarations from different peers collide).
 1. Several transports per session; Push forwarding with declarations, one bus and upstream.
 2. Queries, with request ID remapping and final aggregation.
 3. Interest forwarding and write-side filtering. Several buses. Liveliness.
 4. Key-expression ID declaration on outgoing faces; route caching; counters.
 5. Optional: a multicast face per bus, for high-rate traffic between devices on one bus
    without crossing it twice.
+6. Zephyr: the build option, waiting on CAN sockets that have no file descriptor, a gateway
+   example, and table sizes for the target's RAM. Until then the router is Linux only.
 
 ## 13. Open questions
 
