@@ -22,6 +22,7 @@
 #include "zenoh-pico/session/interest.h"
 #include "zenoh-pico/session/liveliness.h"
 #include "zenoh-pico/session/query.h"
+#include "zenoh-pico/session/router.h"
 #include "zenoh-pico/system/common/platform.h"
 #include "zenoh-pico/transport/common/tx.h"
 #include "zenoh-pico/transport/transport.h"
@@ -164,7 +165,27 @@ _z_fut_fn_result_t _zp_unicast_accept_task_fn(void *ctx, _z_executor_t *executor
     }
 
     if (new_peer != NULL) {
-        (void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);
+        _z_session_t *zn = _z_transport_common_get_session(&ztu->_common);
+#if Z_FEATURE_ROUTER == 1
+        if (zn->_mode == Z_WHATAMI_ROUTER) {
+            // A device learns what the router routes to it by asking, as any client does.
+            if (_z_router_face_add(zn, ztu, new_peer) != _Z_RES_OK) {
+                _Z_INFO("Refusing connection as the router has no face left");
+                _z_transport_peer_mutex_lock(&ztu->_common);
+                // The new peer is at the head of the list; dropping it closes its socket.
+                if (_z_transport_peer_unicast_slist_value(ztu->_peers) == new_peer) {
+                    ztu->_peers = _z_transport_peer_unicast_slist_drop_element(ztu->_peers, NULL);
+                }
+                _z_transport_peer_mutex_unlock(&ztu->_common);
+                return _z_fut_fn_result_continue();
+            }
+#if Z_FEATURE_CONNECTIVITY == 1
+            _zp_unicast_dispatch_connected_event(ztu, new_peer);
+#endif
+            return _z_fut_fn_result_continue();
+        }
+#endif
+        (void)_z_interest_push_declarations_to_peer(zn, (void *)new_peer);
 #if Z_FEATURE_CONNECTIVITY == 1
         _zp_unicast_dispatch_connected_event(ztu, new_peer);
 #endif

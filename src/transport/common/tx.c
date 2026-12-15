@@ -19,6 +19,7 @@
 #include "zenoh-pico/protocol/codec/network.h"
 #include "zenoh-pico/protocol/codec/transport.h"
 #include "zenoh-pico/protocol/definitions/transport.h"
+#include "zenoh-pico/session/router.h"
 #include "zenoh-pico/transport/raweth/tx.h"
 #include "zenoh-pico/transport/transport.h"
 #include "zenoh-pico/transport/utils.h"
@@ -575,6 +576,12 @@ z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg, z_
         if (handled) {
             return override_ret;
         }
+    }
+#endif
+#if Z_FEATURE_ROUTER == 1
+    if (zn->_mode == Z_WHATAMI_ROUTER) {
+        // The router routes the session's messages like any face's.
+        return _z_router_send_from_local(zn, z_msg, reliability, cong_ctrl);
     }
 #endif
     z_result_t ret = _Z_RES_OK;

@@ -78,6 +78,9 @@ void _z_transport_peer_common_copy(_z_transport_peer_common_t *dst, const _z_tra
     dst->_patch = src->_patch;
 #endif
     dst->_remote_resources = NULL;
+#if Z_FEATURE_ROUTER == 1
+    dst->_face = src->_face;
+#endif
     dst->_received = src->_received;
     dst->_remote_zid = src->_remote_zid;
     dst->_remote_whatami = src->_remote_whatami;
@@ -217,6 +220,9 @@ z_result_t _z_transport_peer_unicast_add(_z_transport_unicast_t *ztu, _z_transpo
     peer->common._remote_whatami = param->_remote_whatami;
     peer->common._received = true;
     peer->common._remote_resources = NULL;
+#if Z_FEATURE_ROUTER == 1
+    peer->common._face = 0;
+#endif
 #if Z_FEATURE_CONNECTIVITY == 1
     peer->common._link_src = _z_string_null();
     peer->common._link_dst = _z_string_null();

@@ -25,6 +25,7 @@
 #include "zenoh-pico/session/query.h"
 #include "zenoh-pico/session/queryable.h"
 #include "zenoh-pico/session/resource.h"
+#include "zenoh-pico/session/router.h"
 #include "zenoh-pico/session/subscription.h"
 #include "zenoh-pico/transport/multicast/transport.h"
 #include "zenoh-pico/transport/transport.h"
@@ -83,6 +84,18 @@ z_result_t _z_session_init(_z_session_t *zn, const _z_id_t *zid) {
 #endif
     zn->_mode = Z_WHATAMI_CLIENT;
     zn->_tp._type = _Z_TRANSPORT_NONE;
+#if Z_FEATURE_ROUTER == 1
+    ret = _z_router_init(&zn->_router);
+    if (ret != _Z_RES_OK) {
+#if Z_FEATURE_ADMIN_SPACE == 1
+        _z_mutex_drop(&zn->_mutex_admin_space);
+#endif
+        _z_mutex_drop(&zn->_mutex_last_timestamp);
+        _z_mutex_rec_drop(&zn->_mutex_transport);
+        _z_mutex_drop(&zn->_mutex_inner);
+        _Z_ERROR_RETURN(ret);
+    }
+#endif
     // Initialize the counters to 1
     zn->_entity_id = 1;
     zn->_resource_id = 1;
@@ -242,6 +255,9 @@ void _z_session_clear(_z_session_t *zn) {
     _z_config_clear(&zn->_config);
     _z_session_transport_mutex_lock(zn);
     _z_transport_clear(&zn->_tp);
+#if Z_FEATURE_ROUTER == 1
+    _z_router_clear(&zn->_router);
+#endif
     _z_session_transport_mutex_unlock(zn);
 
 #if Z_FEATURE_MULTI_THREAD == 1

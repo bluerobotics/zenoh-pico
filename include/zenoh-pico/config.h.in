@@ -81,12 +81,13 @@
 /*------------------ Runtime configuration properties ------------------*/
 /**
  * The library mode.
- * Accepted values : `"client"`, `"peer"`.
+ * Accepted values : `"client"`, `"peer"`, and `"router"` when built with Z_FEATURE_ROUTER.
  * Default value : `"client"`.
  */
 #define Z_CONFIG_MODE_KEY 0x40
 #define Z_CONFIG_MODE_CLIENT "client"
 #define Z_CONFIG_MODE_PEER "peer"
+#define Z_CONFIG_MODE_ROUTER "router"
 #define Z_CONFIG_MODE_DEFAULT Z_CONFIG_MODE_CLIENT
 
 /**
@@ -101,7 +102,7 @@
  * A locator to listen on.
  * Accepted values : `<locator>` (ex: `"tcp/10.10.10.10:7447"`).
  * Default value : None.
- * Multiple values are not accepted in zenoh-pico.
+ * Multiple values are accepted in router mode only (with Z_FEATURE_ROUTER), one per downstream bus.
  */
 #define Z_CONFIG_LISTEN_KEY 0x42
 

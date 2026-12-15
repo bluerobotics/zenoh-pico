@@ -684,8 +684,8 @@ z_result_t _z_remove_interest(_z_session_t *zn, uint32_t interest_id) {
     if (sintr == NULL) {
         _Z_ERROR_RETURN(_Z_ERR_ENTITY_UNKNOWN);
     }
-    // Build the declare message to send on the wire (only needed in client mode or multicast transport)
-    if (zn->_mode == Z_WHATAMI_CLIENT
+    // Build the declare message to send on the wire (only needed in client or router mode or multicast transport)
+    if (zn->_mode == Z_WHATAMI_CLIENT || zn->_mode == Z_WHATAMI_ROUTER
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 1
         || (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)
 #endif

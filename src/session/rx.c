@@ -29,6 +29,7 @@
 #include "zenoh-pico/session/queryable.h"
 #include "zenoh-pico/session/reply.h"
 #include "zenoh-pico/session/resource.h"
+#include "zenoh-pico/session/router.h"
 #include "zenoh-pico/session/subscription.h"
 #include "zenoh-pico/session/utils.h"
 #include "zenoh-pico/transport/common/tx.h"
@@ -176,6 +177,17 @@ static z_result_t _z_handle_response(_z_session_t *zn, _z_n_msg_response_t *resp
 
 z_result_t _z_handle_network_message(_z_transport_common_t *transport, _z_zenoh_message_t *msg,
                                      _z_transport_peer_common_t *peer) {
+#if Z_FEATURE_ROUTER == 1
+    _z_session_t *session = _z_transport_common_get_session(transport);
+    if (session->_mode == Z_WHATAMI_ROUTER) {
+        return _z_router_receive(session, transport, msg, peer);
+    }
+#endif
+    return _z_handle_network_message_local(transport, msg, peer);
+}
+
+z_result_t _z_handle_network_message_local(_z_transport_common_t *transport, _z_zenoh_message_t *msg,
+                                           _z_transport_peer_common_t *peer) {
     z_result_t ret = _Z_RES_OK;
     _z_session_t *zn = _z_transport_common_get_session(transport);
 

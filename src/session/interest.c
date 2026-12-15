@@ -27,6 +27,7 @@
 #include "zenoh-pico/session/queryable.h"
 #include "zenoh-pico/session/resource.h"
 #include "zenoh-pico/session/session.h"
+#include "zenoh-pico/session/router.h"
 #include "zenoh-pico/session/utils.h"
 #include "zenoh-pico/transport/common/tx.h"
 #include "zenoh-pico/transport/multicast/lease.h"
@@ -586,6 +587,9 @@ z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *w
 }
 
 void _z_interest_peer_disconnected(_z_session_t *zn, _z_transport_peer_common_t *peer) {
+#if Z_FEATURE_ROUTER == 1
+    _z_router_peer_removed(zn, peer);
+#endif
     // Clone session interest list
     if (_z_session_mutex_lock_if_open(zn) != _Z_RES_OK) {
         return;

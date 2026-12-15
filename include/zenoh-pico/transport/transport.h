@@ -52,6 +52,10 @@ typedef struct {
     z_whatami_t _remote_whatami;
     volatile bool _received;
     _z_resource_slist_t *_remote_resources;
+#if Z_FEATURE_ROUTER == 1
+    // The router face of a device; _Z_ROUTER_FACE_NONE (0) for any other peer.
+    uint8_t _face;
+#endif
 #if Z_FEATURE_CONNECTIVITY == 1
     _z_string_t _link_src;
     _z_string_t _link_dst;
