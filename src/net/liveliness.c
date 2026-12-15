@@ -143,10 +143,10 @@ z_result_t _z_liveliness_subscription_trigger_history(_z_session_t *zn, const _z
     // i.e. if they arrive during callback execution - they will only be delivered after initial history calls,
     // thus preventing potential declare/undeclare order inversion.
     // TODO: add support for local tokens
-    _z_keyexpr_intmap_iterator_t iter = _z_keyexpr_intmap_iterator_make(&zn->_remote_tokens);
-    while (_z_keyexpr_intmap_iterator_next(&iter)) {
-        if (_z_keyexpr_intersects(&sub->_key._inner, _z_keyexpr_intmap_iterator_value(&iter))) {
-            tokens_list = _z_keyexpr_slist_push(tokens_list, _z_keyexpr_intmap_iterator_value(&iter));
+    for (_z_remote_token_slist_t *xs = zn->_remote_tokens; xs != NULL; xs = _z_remote_token_slist_next(xs)) {
+        const _z_keyexpr_t *token_key = &_z_remote_token_slist_value(xs)->_key;
+        if (_z_keyexpr_intersects(&sub->_key._inner, token_key)) {
+            tokens_list = _z_keyexpr_slist_push(tokens_list, token_key);
         }
     }
     _z_session_mutex_unlock(zn);

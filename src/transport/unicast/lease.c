@@ -77,6 +77,7 @@ _z_fut_fn_result_t _zp_unicast_failed_result(_z_transport_unicast_t *ztu, _z_exe
 #if Z_FEATURE_LIVELINESS == 1 && Z_FEATURE_SUBSCRIPTION == 1
     _z_liveliness_subscription_undeclare_all(zs);
 #endif
+    _z_interest_clear_remote_declares(zs);
 #if Z_FEATURE_CONNECTIVITY == 1
     _z_connectivity_peer_event_data_t disconnected_peer = {0};
     uint16_t mtu = 0;

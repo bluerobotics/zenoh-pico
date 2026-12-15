@@ -42,21 +42,25 @@ z_result_t _z_liveliness_process_remote_token_declare(_z_session_t *zn, uint32_t
     z_result_t ret = _Z_RES_OK;
     _Z_CLEAN_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&ke));
 
-    const _z_keyexpr_t *pkeyexpr = _z_keyexpr_intmap_get(&zn->_remote_tokens, id);
-    if (pkeyexpr != NULL) {
+    _z_remote_token_t comp = {._key = _z_keyexpr_null(), ._peer = peer, ._id = id};
+    _z_remote_token_slist_t *found = _z_remote_token_slist_find(zn->_remote_tokens, _z_remote_token_eq, &comp);
+    if (found != NULL) {
         // Already received this token
         _Z_DEBUG("Duplicate token id %i", (int)id);
-        ret = _z_keyexpr_equals(pkeyexpr, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;
+        ret = _z_keyexpr_equals(&_z_remote_token_slist_value(found)->_key, &ke) ? _Z_RES_OK : _Z_ERR_KEYEXPR_NOT_MATCH;
         _z_session_mutex_unlock(zn);
         _z_keyexpr_clear(&ke);
         return ret;
     } else {
-        _z_keyexpr_t *ke_on_heap = (_z_keyexpr_t *)z_malloc(sizeof(_z_keyexpr_t));
-        if (ke_on_heap == NULL || _z_keyexpr_intmap_insert(&zn->_remote_tokens, id, ke_on_heap) == NULL) {
+        _z_remote_token_slist_t *tokens = _z_remote_token_slist_push_empty(zn->_remote_tokens);
+        if (tokens == zn->_remote_tokens) {
             ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;
-            z_free(ke_on_heap);
         } else {
-            *ke_on_heap = _z_keyexpr_steal(&ke);
+            zn->_remote_tokens = tokens;
+            _z_remote_token_t *token = _z_remote_token_slist_value(tokens);
+            token->_peer = peer;
+            token->_id = id;
+            token->_key = _z_keyexpr_steal(&ke);
         }
     }
 
@@ -66,23 +70,24 @@ z_result_t _z_liveliness_process_remote_token_declare(_z_session_t *zn, uint32_t
     if (ret != _Z_RES_OK) {
         _z_session_mutex_lock(zn);
         // remote tokens kes do not reference any declaration, so it is safe to remove them under session mutex
-        _z_keyexpr_intmap_remove(&zn->_remote_tokens, id);
+        zn->_remote_tokens = _z_remote_token_slist_drop_first_filter(zn->_remote_tokens, _z_remote_token_eq, &comp);
         _z_session_mutex_unlock(zn);
         _z_keyexpr_clear(&ke);
     }
     return ret;
 }
 
-z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id,
-                                                        const _z_timestamp_t *timestamp) {
+z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id, const _z_timestamp_t *timestamp,
+                                                        _z_transport_peer_common_t *peer) {
     z_result_t ret = _Z_RES_OK;
 
     _z_keyexpr_t key = _z_keyexpr_null();
     _Z_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn));
-    _z_keyexpr_t *keyexpr = (_z_keyexpr_t *)_z_keyexpr_intmap_get(&zn->_remote_tokens, id);
-    if (keyexpr != NULL) {
-        key = _z_keyexpr_steal(keyexpr);
-        _z_keyexpr_intmap_remove(&zn->_remote_tokens, id);
+    _z_remote_token_t comp = {._key = _z_keyexpr_null(), ._peer = peer, ._id = id};
+    _z_remote_token_slist_t *found = _z_remote_token_slist_find(zn->_remote_tokens, _z_remote_token_eq, &comp);
+    if (found != NULL) {
+        key = _z_keyexpr_steal(&_z_remote_token_slist_value(found)->_key);
+        zn->_remote_tokens = _z_remote_token_slist_drop_first_filter(zn->_remote_tokens, _z_remote_token_eq, &comp);
     } else {
         _Z_ERROR_LOG(_Z_ERR_ENTITY_UNKNOWN);
         ret = _Z_ERR_ENTITY_UNKNOWN;
@@ -101,20 +106,18 @@ z_result_t _z_liveliness_subscription_undeclare_all(_z_session_t *zn) {
 
     _Z_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn));
     // NOTE: it is safe to just move the data, since remote tokens store full copies of ke.
-    _z_keyexpr_intmap_t token_list = zn->_remote_tokens;
-    _z_keyexpr_intmap_init(&zn->_remote_tokens);
+    _z_remote_token_slist_t *token_list = zn->_remote_tokens;
+    zn->_remote_tokens = _z_remote_token_slist_new();
     _z_session_mutex_unlock(zn);
 
-    _z_keyexpr_intmap_iterator_t iter = _z_keyexpr_intmap_iterator_make(&token_list);
     _z_timestamp_t tm = _z_timestamp_null();
-    while (_z_keyexpr_intmap_iterator_next(&iter)) {
-        _z_keyexpr_t *key = _z_keyexpr_intmap_iterator_value(&iter);
-        ret = _z_trigger_liveliness_subscriptions_undeclare(zn, key, &tm);
+    for (_z_remote_token_slist_t *xs = token_list; xs != NULL; xs = _z_remote_token_slist_next(xs)) {
+        ret = _z_trigger_liveliness_subscriptions_undeclare(zn, &_z_remote_token_slist_value(xs)->_key, &tm);
         if (ret != _Z_RES_OK) {
             break;
         }
     }
-    _z_keyexpr_intmap_clear(&token_list);
+    _z_remote_token_slist_free(&token_list);
 
     return ret;
 }
@@ -235,12 +238,15 @@ z_result_t _z_liveliness_process_token_declare(_z_session_t *zn, const _z_n_msg_
 #endif
 }
 
-z_result_t _z_liveliness_process_token_undeclare(_z_session_t *zn, const _z_n_msg_declare_t *decl) {
+z_result_t _z_liveliness_process_token_undeclare(_z_session_t *zn, const _z_n_msg_declare_t *decl,
+                                                 _z_transport_peer_common_t *peer) {
 #if Z_FEATURE_SUBSCRIPTION == 1
-    return _z_liveliness_process_remote_token_undeclare(zn, decl->_decl._body._undecl_token._id, &decl->_ext_timestamp);
+    return _z_liveliness_process_remote_token_undeclare(zn, decl->_decl._body._undecl_token._id, &decl->_ext_timestamp,
+                                                        peer);
 #else
     _ZP_UNUSED(zn);
     _ZP_UNUSED(decl);
+    _ZP_UNUSED(peer);
     return _Z_RES_OK;
 #endif
 }
@@ -268,7 +274,7 @@ z_result_t _z_liveliness_process_declare_final(_z_session_t *zn, const _z_n_msg_
 void _z_liveliness_init(_z_session_t *zn) {
     _z_session_mutex_lock(zn);
 
-    zn->_remote_tokens = _z_keyexpr_intmap_make();
+    zn->_remote_tokens = _z_remote_token_slist_new();
     zn->_local_tokens = _z_declared_keyexpr_intmap_make();
 #if Z_FEATURE_QUERY == 1
     zn->_liveliness_query_id = 1;
@@ -285,12 +291,12 @@ void _z_liveliness_clear(_z_session_t *zn) {
 #endif
     _z_declared_keyexpr_intmap_t local_tokens = zn->_local_tokens;
     zn->_local_tokens = _z_declared_keyexpr_intmap_make();
-    _z_keyexpr_intmap_t remote_tokens = zn->_remote_tokens;
-    zn->_remote_tokens = _z_keyexpr_intmap_make();
+    _z_remote_token_slist_t *remote_tokens = zn->_remote_tokens;
+    zn->_remote_tokens = _z_remote_token_slist_new();
     _z_session_mutex_unlock(zn);
     // drop maps outside of session mutex to avoid deadlock
     _z_declared_keyexpr_intmap_clear(&local_tokens);
-    _z_keyexpr_intmap_clear(&remote_tokens);
+    _z_remote_token_slist_free(&remote_tokens);
 }
 
 #else  // Z_FEATURE_LIVELINESS == 0
@@ -303,9 +309,11 @@ z_result_t _z_liveliness_process_token_declare(_z_session_t *zn, const _z_n_msg_
     return _Z_RES_OK;
 }
 
-z_result_t _z_liveliness_process_token_undeclare(_z_session_t *zn, const _z_n_msg_declare_t *decl) {
+z_result_t _z_liveliness_process_token_undeclare(_z_session_t *zn, const _z_n_msg_declare_t *decl,
+                                                 _z_transport_peer_common_t *peer) {
     _ZP_UNUSED(zn);
     _ZP_UNUSED(decl);
+    _ZP_UNUSED(peer);
     return _Z_RES_OK;
 }
 
