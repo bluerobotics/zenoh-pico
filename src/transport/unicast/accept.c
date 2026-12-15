@@ -133,8 +133,8 @@ _z_fut_fn_result_t _zp_unicast_accept_task_fn(void *ctx, _z_executor_t *executor
 
     _z_transport_unicast_establish_param_t param = {0};
     ret = _z_unicast_handshake_listen(&param, ztu->_common._link,
-                                      &_z_transport_common_get_session(&ztu->_common)->_local_zid, Z_WHATAMI_PEER,
-                                      &con_socket);
+                                      &_z_transport_common_get_session(&ztu->_common)->_local_zid,
+                                      ztu->_common._whatami, &con_socket);
     if (ret != _Z_RES_OK) {
         _Z_INFO("Connection accept handshake failed with error %d", ret);
 #if Z_FEATURE_LINK_TLS == 1

@@ -191,6 +191,9 @@ typedef struct {
     // How the transport behaves: Z_WHATAMI_CLIENT (one peer, the one it connected to) or
     // Z_WHATAMI_PEER (any number of peers). Set when the transport is created.
     z_whatami_t _mode;
+    // What this node advertises in handshakes on this transport: Z_WHATAMI_CLIENT, Z_WHATAMI_PEER,
+    // or Z_WHATAMI_ROUTER for a router's listening transports.
+    z_whatami_t _whatami;
     // Here we assume the value is set only by the session _z_open
     // and after it only read by the transport tasks, so we don't need to make it atomic or protect it with mutexes.
     _z_transport_state_t _state;

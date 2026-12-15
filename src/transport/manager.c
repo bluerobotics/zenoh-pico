@@ -64,6 +64,15 @@ static void _z_new_peer_dispatch_connected_event(_z_transport_unicast_t *ztu, co
 }
 #endif
 
+// Sets how a new transport behaves and what it advertises, before any of its tasks run.
+static void _z_transport_set_role(_z_transport_t *zt, z_whatami_t mode, z_whatami_t whatami) {
+    _z_transport_common_t *ztc = _z_transport_get_common(zt);
+    if (ztc != NULL) {
+        ztc->_mode = mode;
+        ztc->_whatami = whatami;
+    }
+}
+
 static z_result_t _z_new_transport_client(_z_transport_t *zt, const _z_string_t *locator, const _z_id_t *local_zid,
                                           const _z_config_t *session_cfg) {
     z_result_t ret = _Z_RES_OK;
@@ -92,6 +101,7 @@ static z_result_t _z_new_transport_client(_z_transport_t *zt, const _z_string_t 
             ret = _z_unicast_transport_create(zt, zl, &tp_param);
             // Fill peer list
             if (ret == _Z_RES_OK) {
+                _z_transport_set_role(zt, Z_WHATAMI_CLIENT, Z_WHATAMI_CLIENT);
                 ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, *_z_link_get_socket(zl), false,
                                                     NULL);
             }
@@ -107,6 +117,9 @@ static z_result_t _z_new_transport_client(_z_transport_t *zt, const _z_string_t 
                 return ret;
             }
             ret = _z_multicast_transport_create(zt, zl, &tp_param);
+            if (ret == _Z_RES_OK) {
+                _z_transport_set_role(zt, Z_WHATAMI_CLIENT, Z_WHATAMI_CLIENT);
+            }
             break;
         }
         default:
@@ -119,7 +132,8 @@ static z_result_t _z_new_transport_client(_z_transport_t *zt, const _z_string_t 
 }
 
 static z_result_t _z_new_transport_peer(_z_transport_t *zt, const _z_string_t *locator, const _z_id_t *local_zid,
-                                        int peer_op, const _z_config_t *session_cfg, _z_runtime_t *runtime) {
+                                        z_whatami_t whatami, int peer_op, const _z_config_t *session_cfg,
+                                        _z_runtime_t *runtime) {
     z_result_t ret = _Z_RES_OK;
 #if Z_FEATURE_LINK_TCP != 1 && Z_FEATURE_LINK_TLS != 1 && Z_FEATURE_LINK_CAN != 1
     _ZP_UNUSED(runtime);
@@ -150,6 +164,9 @@ static z_result_t _z_new_transport_peer(_z_transport_t *zt, const _z_string_t *l
                 return ret;
             }
             ret = _z_unicast_transport_create(zt, zl, &tp_param);
+            if (ret == _Z_RES_OK) {
+                _z_transport_set_role(zt, Z_WHATAMI_PEER, whatami);
+            }
             _Z_SET_IF_OK(ret, _z_socket_set_blocking(_z_link_get_socket(zl), false));
             if (ret == _Z_RES_OK) {
                 if (peer_op == _Z_PEER_OP_OPEN) {
@@ -186,6 +203,9 @@ static z_result_t _z_new_transport_peer(_z_transport_t *zt, const _z_string_t *l
                 return ret;
             }
             ret = _z_multicast_transport_create(zt, zl, &tp_param);
+            if (ret == _Z_RES_OK) {
+                _z_transport_set_role(zt, Z_WHATAMI_PEER, Z_WHATAMI_PEER);
+            }
             break;
         }
         default:
@@ -204,10 +224,8 @@ z_result_t _z_new_transport(_z_transport_t *zt, const _z_id_t *bs, const _z_stri
     if (mode == Z_WHATAMI_CLIENT) {
         ret = _z_new_transport_client(zt, locator, bs, session_cfg);
     } else {
-        ret = _z_new_transport_peer(zt, locator, bs, peer_op, session_cfg, runtime);
-    }
-    if (ret == _Z_RES_OK) {
-        _z_transport_get_common(zt)->_mode = (mode == Z_WHATAMI_CLIENT) ? Z_WHATAMI_CLIENT : Z_WHATAMI_PEER;
+        // A peer, or a router's listening transport (mode Z_WHATAMI_ROUTER).
+        ret = _z_new_transport_peer(zt, locator, bs, mode, peer_op, session_cfg, runtime);
     }
 
     return ret;
