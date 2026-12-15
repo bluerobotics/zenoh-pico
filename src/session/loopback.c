@@ -89,7 +89,7 @@ z_result_t _z_session_deliver_push_locally(_z_session_t *zn, const _z_keyexpr_t 
             break;
         }
         case Z_SAMPLE_KIND_DELETE: {
-            _z_n_msg_make_push_del(&msg, &wireexpr, qos, timestamp, reliability, source_info);
+            _z_n_msg_make_push_del(&msg, &wireexpr, qos, timestamp, &attachment2, reliability, source_info);
             break;
         }
         default:

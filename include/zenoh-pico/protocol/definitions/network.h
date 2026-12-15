@@ -369,7 +369,7 @@ void _z_n_msg_make_push_put(_z_network_message_t *dst, const _z_wireexpr_t *key,
                             const _z_bytes_t *attachment, z_reliability_t reliability,
                             const _z_source_info_t *source_info);
 void _z_n_msg_make_push_del(_z_network_message_t *dst, const _z_wireexpr_t *key, _z_n_qos_t qos,
-                            const _z_timestamp_t *timestamp, z_reliability_t reliability,
+                            const _z_timestamp_t *timestamp, const _z_bytes_t *attachment, z_reliability_t reliability,
                             const _z_source_info_t *source_info);
 void _z_n_msg_make_reply_ok_put(_z_network_message_t *dst, const _z_id_t *zid, _z_zint_t rid, const _z_wireexpr_t *key,
                                 z_reliability_t reliability, z_consolidation_mode_t consolidation, _z_n_qos_t qos,

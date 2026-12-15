@@ -184,7 +184,7 @@ z_result_t _z_write(_z_session_t *zn, const _z_declared_keyexpr_t *keyexpr, _z_b
                                        source_info);
                 break;
             case Z_SAMPLE_KIND_DELETE:
-                _z_n_msg_make_push_del(&msg, &wireexpr, qos, timestamp, reliability, source_info);
+                _z_n_msg_make_push_del(&msg, &wireexpr, qos, timestamp, attachment, reliability, source_info);
                 break;
             default:
                 _Z_ERROR_RETURN(_Z_ERR_GENERIC);

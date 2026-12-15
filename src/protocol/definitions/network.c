@@ -67,6 +67,8 @@ void _z_n_msg_request_clear(_z_n_msg_request_t *msg) {
 void _z_push_body_clear(_z_push_body_t *msg) {
     if (msg->_is_put) {
         _z_msg_put_clear(&msg->_body._put);
+    } else {
+        _z_msg_del_clear(&msg->_body._del);
     }
 }
 _z_push_body_t _z_push_body_steal(_z_push_body_t *msg) {
@@ -221,7 +223,7 @@ void _z_n_msg_make_push_put(_z_network_message_t *dst, const _z_wireexpr_t *key,
 }
 
 void _z_n_msg_make_push_del(_z_network_message_t *dst, const _z_wireexpr_t *key, _z_n_qos_t qos,
-                            const _z_timestamp_t *timestamp, z_reliability_t reliability,
+                            const _z_timestamp_t *timestamp, const _z_bytes_t *attachment, z_reliability_t reliability,
                             const _z_source_info_t *source_info) {
     dst->_tag = _Z_N_PUSH;
     dst->_reliability = reliability;
@@ -232,7 +234,7 @@ void _z_n_msg_make_push_del(_z_network_message_t *dst, const _z_wireexpr_t *key,
     dst->_body._push._body._body._del._commons._timestamp = (timestamp == NULL) ? _z_timestamp_null() : *timestamp;
     dst->_body._push._body._body._del._commons._source_info =
         (source_info == NULL) ? _z_source_info_null() : *source_info;
-    dst->_body._push._body._body._del._attachment = _z_bytes_null();
+    dst->_body._push._body._body._del._attachment = (attachment == NULL) ? _z_bytes_null() : *attachment;
 }
 
 void _z_n_msg_make_reply_ok_put(_z_network_message_t *dst, const _z_id_t *zid, _z_zint_t rid, const _z_wireexpr_t *key,

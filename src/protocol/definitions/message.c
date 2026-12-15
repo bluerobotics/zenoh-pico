@@ -29,6 +29,11 @@ void _z_msg_put_clear(_z_msg_put_t *msg) {
     _z_timestamp_clear(&msg->_commons._timestamp);
 }
 
+void _z_msg_del_clear(_z_msg_del_t *msg) {
+    _z_bytes_drop(&msg->_attachment);
+    _z_timestamp_clear(&msg->_commons._timestamp);
+}
+
 _z_msg_query_reqexts_t _z_msg_query_required_extensions(const _z_msg_query_t *msg) {
     return (_z_msg_query_reqexts_t){
         .body = _z_bytes_check(&msg->_ext_value.payload) || _z_encoding_check(&msg->_ext_value.encoding),
