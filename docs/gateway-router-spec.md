@@ -255,6 +255,14 @@ When a face sends an `Interest`:
 
 The gateway's own interests upstream exist only while a face below needs them.
 
+Until phase 3, the gateway does not know what zenohd's side subscribes to, and sends every
+publication upstream. It answers an interest in subscribers itself, from any face, with one
+subscriber on the interest's key (on `**` when unrestricted), and a `DeclareFinal` for a current
+interest: the answer zenoh-pico's aggregate interests expect. Publishers on the devices then
+send everything to the gateway, which forwards it upstream and to the subscribers it matches.
+Interests in queryables and tokens from the local face go upstream; from a device they are
+dropped.
+
 ### 6.6 OAM
 
 `OAM` messages are not forwarded.
@@ -307,8 +315,10 @@ connect = tcp/192.168.2.1:7447
 ```
 
 - `mode=router` requires `Z_FEATURE_ROUTER=1`.
-- Every `listen` and `connect` endpoint becomes one transport. There MUST be exactly one
-  `connect` endpoint, the upstream.
+- Every `listen` endpoint becomes one transport, up to `Z_ROUTER_MAX_DOWN`. In builds with
+  `Z_FEATURE_ROUTER`, `listen` takes several values, as `connect` does.
+- The `connect` endpoints are the upstream's, tried in order as a client's are: the first that
+  opens is the upstream.
 - The upstream connection follows zenoh-pico's client retry and lease behaviour. While it is
   down, routing between buses and the local face continues, and the gateway redeclares its
   aggregated entities upstream when it reconnects.
@@ -374,9 +384,11 @@ The local face goes through the same paths as any other face:
 0. Prerequisites: the feature flag, a mode per transport, `whatami = router` in handshakes,
    sending to one peer of any transport, and two fixes (Del attachments are lost in the
    codec; remote declarations from different peers collide).
-1. Several transports per session; Push forwarding with declarations, one bus and upstream.
+1. Several transports per session; Push forwarding with declarations, upstream and any number
+   of buses; subscriber interests answered as in §6.5; subscribers redeclared upstream on
+   reconnection. Done.
 2. Queries, with request ID remapping and final aggregation.
-3. Interest forwarding and write-side filtering. Several buses. Liveliness.
+3. Interest forwarding and write-side filtering. Liveliness.
 4. Key-expression ID declaration on outgoing faces; route caching; counters.
 5. Optional: a multicast face per bus, for high-rate traffic between devices on one bus
    without crossing it twice.
