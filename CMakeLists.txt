@@ -354,6 +354,7 @@ set(Z_FEATURE_AUTO_RECONNECT 1 CACHE STRING "Toggle automatic reconnection")
 set(Z_FEATURE_MULTICAST_DECLARATIONS 0 CACHE STRING "Toggle multicast resource declarations")
 set(Z_FEATURE_LOCAL_QUERYABLE 0 CACHE STRING "Toggle local queriables")
 set(Z_FEATURE_ADMIN_SPACE 0 CACHE STRING "Toggle admin space support")
+set(Z_FEATURE_ROUTER 0 CACHE STRING "Toggle the gateway router mode")
 
 # Add a warning message if someone tries to enable Z_FEATURE_LINK_SERIAL_USB directly
 if(Z_FEATURE_LINK_SERIAL_USB AND NOT Z_FEATURE_UNSTABLE_API)
@@ -402,6 +403,13 @@ if(Z_FEATURE_ADMIN_SPACE AND NOT Z_FEATURE_QUERYABLE)
 endif()
 
 
+if(Z_FEATURE_ROUTER AND (NOT Z_FEATURE_MULTI_THREAD OR NOT Z_FEATURE_UNICAST_TRANSPORT OR NOT Z_FEATURE_UNICAST_PEER OR NOT Z_FEATURE_INTEREST
+   OR NOT Z_FEATURE_PUBLICATION OR NOT Z_FEATURE_SUBSCRIPTION OR NOT Z_FEATURE_QUERY OR NOT Z_FEATURE_QUERYABLE))
+  message(WARNING "Z_FEATURE_ROUTER needs Z_FEATURE_MULTI_THREAD, Z_FEATURE_UNICAST_TRANSPORT, Z_FEATURE_UNICAST_PEER, Z_FEATURE_INTEREST, Z_FEATURE_PUBLICATION, Z_FEATURE_SUBSCRIPTION, Z_FEATURE_QUERY and Z_FEATURE_QUERYABLE. Disabling Z_FEATURE_ROUTER.")
+  set(Z_FEATURE_ROUTER 0 CACHE STRING "Toggle the gateway router mode" FORCE)
+endif()
+
+
 message(STATUS "Building with feature config:\n\
 * UNSTABLE_API: ${Z_FEATURE_UNSTABLE_API}\n\
 * CONNECTIVITY: ${Z_FEATURE_CONNECTIVITY}\n\
@@ -418,7 +426,8 @@ message(STATUS "Building with feature config:\n\
 * MATCHING: ${Z_FEATURE_MATCHING}\n\
 * RAWETH: ${Z_FEATURE_RAWETH_TRANSPORT}\n\
 * LINK CAN: ${Z_FEATURE_LINK_CAN}\n\
-* ADMIN SPACE: ${Z_FEATURE_ADMIN_SPACE}")
+* ADMIN SPACE: ${Z_FEATURE_ADMIN_SPACE}\n\
+* ROUTER: ${Z_FEATURE_ROUTER}")
 
 configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/zenoh-pico/config.h.in
@@ -775,6 +784,8 @@ if(UNIX OR MSVC)
     add_executable(z_sync_group_test ${PROJECT_SOURCE_DIR}/tests/z_sync_group_test.c)
     add_executable(z_cancellation_token_test ${PROJECT_SOURCE_DIR}/tests/z_cancellation_token_test.c)
     add_executable(z_local_loopback_test ${PROJECT_SOURCE_DIR}/tests/z_local_loopback_test.c)
+    add_executable(z_remote_declares_test ${PROJECT_SOURCE_DIR}/tests/z_remote_declares_test.c)
+    add_executable(z_router_test ${PROJECT_SOURCE_DIR}/tests/z_router_test.c)
     add_executable(z_open_test ${PROJECT_SOURCE_DIR}/tests/z_open_test.c)
     add_executable(z_scout_test ${PROJECT_SOURCE_DIR}/tests/z_scout_test.c)
     add_executable(z_json_encoder_test ${PROJECT_SOURCE_DIR}/tests/z_json_encoder_test.c)
@@ -823,12 +834,16 @@ if(UNIX OR MSVC)
     target_link_libraries(z_sync_group_test zenohpico::lib)
     target_link_libraries(z_cancellation_token_test zenohpico::lib)
     target_link_libraries(z_local_loopback_test zenohpico::lib)
+    target_link_libraries(z_remote_declares_test zenohpico::lib)
+    target_link_libraries(z_router_test zenohpico::lib)
     target_link_libraries(z_open_test zenohpico::lib)
     target_link_libraries(z_scout_test zenohpico::lib)
     if(CHECK_THREADS)
       target_link_libraries(z_open_test Threads::Threads)
     endif()
     target_compile_definitions(z_local_loopback_test PRIVATE Z_TEST_HOOKS=1)
+    target_compile_definitions(z_remote_declares_test PRIVATE Z_TEST_HOOKS=1)
+    target_compile_definitions(z_router_test PRIVATE Z_TEST_HOOKS=1)
     if(PICO_SHARED)
       target_compile_definitions(${Libname}_shared PRIVATE Z_TEST_HOOKS=1)
     endif()
@@ -893,6 +908,8 @@ if(UNIX OR MSVC)
     add_test(z_sync_group_test ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_sync_group_test)
     add_test(z_cancellation_token_test ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_cancellation_token_test)
     add_test(z_local_loopback_test ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_local_loopback_test)
+    add_test(z_remote_declares_test ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_remote_declares_test)
+    add_test(z_router_test ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_router_test)
     add_test(z_open_test ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_open_test)
     add_test(z_scout_test ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_scout_test)
     add_test(z_json_encoder_test ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_json_encoder_test)
@@ -921,6 +938,13 @@ if(UNIX OR MSVC)
         configure_file(${PROJECT_SOURCE_DIR}/tests/can_vcan.sh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/can_vcan.sh COPYONLY)
         add_test(z_can_vcan_test bash ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/can_vcan.sh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_can_vcan_test)
         set_tests_properties(z_can_vcan_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+        if(Z_FEATURE_ROUTER)
+          add_executable(z_router_vcan_test ${PROJECT_SOURCE_DIR}/tests/z_router_vcan_test.c)
+          target_link_libraries(z_router_vcan_test zenohpico::lib)
+          configure_file(${PROJECT_SOURCE_DIR}/tests/router_vcan.sh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/router_vcan.sh COPYONLY)
+          add_test(z_router_vcan_test bash ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/router_vcan.sh ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/z_router_vcan_test)
+          set_tests_properties(z_router_vcan_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+        endif()
       endif()
     endif()
     if(UNIX)

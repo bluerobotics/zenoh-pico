@@ -120,19 +120,26 @@ declared one matching **exactly** that key expression, with a count per face.
 - Route lookups intersect the message's key expression with every entry. Implementations
   MAY cache the result per (source face, key expression) and MUST drop the cache whenever
   the table changes. zenoh-pico's queryable LRU cache is a model for this.
+- As built, `Z_ROUTER_ROUTE_CACHE` routes are cached per (kind, key expression), with whether
+  zenohd's entities on the key are known; the source face is removed after the lookup. Every
+  change to the entity or interest tables makes cached routes stale. Least recently used routes
+  make room.
 
 ### 4.3 Sizes
 
 All of these are compile-time constants with `#ifndef` defaults:
 
-| Constant | Meaning | Suggested default |
+| Constant | Meaning | Default |
 |---|---|---|
-| `Z_ROUTER_MAX_TRANSPORTS` | Listen and connect transports (buses + upstream) | 5 |
-| `Z_ROUTER_MAX_FACES` | Faces of all kinds | 64 |
-| `Z_ROUTER_MAX_ENTRIES` | Routing table entries | 128 |
+| `Z_ROUTER_MAX_DOWN` | Listen transports (buses) | 4 |
+| `Z_ROUTER_MAX_FACES` | Faces of all kinds, local and upstream included; at most 64 | 32 |
+| `Z_ROUTER_MAX_ENTITIES` | Subscribers, queryables and tokens of all faces, zenohd's included | 96 |
+| `Z_ROUTER_MAX_KEYS` | Distinct (kind, key expression) pairs | 64 |
 | `Z_ROUTER_MAX_PENDING_REQUESTS` | Forwarded queries in flight | 16 |
-| `Z_ROUTER_MAX_PENDING_INTERESTS` | Forwarded interests in flight | 8 |
-| `Z_ROUTER_REQUEST_TIMEOUT_MS` | Longest a forwarded query waits for its finals | 10000 |
+| `Z_ROUTER_MAX_INTERESTS` | Interests of all faces: future ones, and current ones waiting for zenohd | 32 |
+| `Z_ROUTER_MAX_WIRE_KEYS` | Keys the gateway may declare an ID for to devices; 0 sends whole keys | 32 |
+| `Z_ROUTER_ROUTE_CACHE` | Cached routes; 0 disables the cache | 16 |
+| `Z_ROUTER_REQUEST_TIMEOUT_MS` | Longest a forwarded query waits for its finals, and the wait for one with no timeout | 10000 |
 
 When a table is full:
 
@@ -177,6 +184,16 @@ faces ask for.
   a full key expression in every `Push` costs bytes in every frame.
 - Key-expression IDs are local to each face. The gateway MUST NOT pass a neighbour's ID to
   another face.
+
+As built, the gateway declares IDs to device faces only: the upstream link is Ethernet, and the
+session's own IDs are already declared there. A table of `Z_ROUTER_MAX_WIRE_KEYS` keys remembers
+the keys forwarded to devices; from a key's second forward, each device it goes to is declared an
+ID for it before its first use, and publications, queries and replies to that device carry the ID.
+The ID is declared and used while the device's transport peer mutex is held, so no other sender
+can use it on that device first. When the table is full, the least recently used key makes room,
+and the devices that had its ID are sent `U_KEYEXPR` once the mutex is released; any message using
+the ID was sent before. IDs are not reused while in use, so a late message never resolves to
+another key. A device that takes a freed face is declared IDs anew.
 
 ## 6. Forwarding
 
@@ -223,6 +240,15 @@ receive task of the source transport (§8).
 The gateway does no consolidation. The querier's session does it, as it would with a direct
 connection.
 
+The gateway uses one request ID of its own for all of a query's destinations: each destination
+face still sees IDs from a single sender. zenoh-pico does not send a query's target, so queries
+from zenoh-pico devices arrive as `BEST_MATCHING`. For `BEST_MATCHING`, a complete queryable
+matches only a query whose key it includes.
+
+The gateway's session takes part as the local face. Its queries get one `ResponseFinal` from the
+gateway, whatever the route, so it expects exactly one final in router mode. A query sent to it
+gets the gateway's request ID, and its replies come back through the gateway like any face's.
+
 Allocating request IDs per destination face removes the problem of colliding request IDs that
 the multicast design has: every face sees IDs from a single sender.
 
@@ -255,6 +281,29 @@ When a face sends an `Interest`:
 
 The gateway's own interests upstream exist only while a face below needs them.
 
+As built:
+
+- An interest is answered from the entity table. For an aggregate interest, the answer is one
+  entity of each kind asked for on the interest's own key (on `**` when unrestricted), under the
+  interest's ID, while any entity matches: zenoh-pico's aggregate interests accept only a
+  declaration on exactly their key. Otherwise, each matching entity is declared under an entity
+  ID the gateway gives it on all faces. The local face is answered through the session's own
+  declaration handling.
+- Interests are forwarded upstream one for one, without merging. An interest received while the
+  upstream is down is answered at once, and forwarded when it comes back.
+- What zenohd declares in answer to a forwarded future interest is kept as the upstream face's
+  entities while a forwarded future interest covers it, and declared to faces like any face's
+  entities. Answers to a current-only interest, such as a liveliness query, go straight to its
+  face and are not kept.
+- Once zenohd has answered a forwarded future interest (its `DeclareFinal` came), the gateway
+  knows zenohd's subscribers or queryables on the keys the interest includes. Publications and
+  queries on those keys go upstream only when one matches (§6.1, §6.2); on any other key they
+  always go.
+- When the upstream reconnects, the upstream face's entities are dropped (and undeclared to the
+  faces that heard of them), current interests waiting for zenohd get their `DeclareFinal`, and
+  every future interest is forwarded again, current too.
+- Interests zenohd sends are the session's, as they are for a client.
+
 ### 6.6 OAM
 
 `OAM` messages are not forwarded.
@@ -268,6 +317,8 @@ The gateway's own interests upstream exist only while a face below needs them.
   - `DROP` messages are dropped for that face.
   - `BLOCK` messages wait for room up to `Z_CAN_TX_TIMEOUT_MS` on CAN faces, then are dropped
     for that face and counted.
+  - As built, the message's congestion control is passed to the destination transport, which
+    does this; each failed send is counted (§9).
   - Other destinations are not affected.
 - **Reliability**: passed through. CAN faces are best effort, as on any unreliable link. A
   reliable message from upstream can be lost on a bus.
@@ -276,9 +327,12 @@ The gateway's own interests upstream exist only while a face below needs them.
 
 ## 8. Concurrency
 
-- Each transport has its own receive task, as in zenoh-pico today. Forwarding runs in the
-  receive task of the source transport.
-- Sending to a face takes that transport's transmit mutex, as `_z_send_n_msg` does today.
+- All of a session's tasks run on one executor thread, as in zenoh-pico today. One router
+  read task waits on the sockets of every transport at once and processes whichever is
+  ready, so a quiet transport never delays another. Forwarding runs in that task.
+- Sending to a face takes that transport's peer and transmit mutexes. Only the read task
+  holds one transport's locks (the source's) while taking another's; application threads
+  lock one transport at a time, so the locks cannot deadlock.
 - One mutex protects the routing table, the face tables and the pending tables. Route
   lookup happens under it; sending happens after it is released, from a short list of
   destinations and pre-encoded wire expressions.
@@ -294,6 +348,13 @@ The gateway SHOULD expose, through its admin space or a logging hook:
 - counters: messages forwarded per face and direction, messages dropped by congestion,
   declarations dropped for lack of room, queries timed out.
 
+As built, with `Z_FEATURE_ADMIN_SPACE`, `@/<zid>/pico/router` answers with a JSON object: the
+devices, entities, interests, pending queries and key-expression IDs in use, and counters of
+publications forwarded, publications kept from the upstream, queries forwarded, queries answered
+at once, failed sends, entities and interests dropped for lack of room, and key-expression IDs
+declared. The counters are totals for the gateway, not per face, and wrap at 2^32. The faces and
+the routing table themselves are not exposed yet.
+
 ## 10. Configuration
 
 ```
@@ -304,8 +365,10 @@ connect = tcp/192.168.2.1:7447
 ```
 
 - `mode=router` requires `Z_FEATURE_ROUTER=1`.
-- Every `listen` and `connect` endpoint becomes one transport. There MUST be exactly one
-  `connect` endpoint, the upstream.
+- Every `listen` endpoint becomes one transport, up to `Z_ROUTER_MAX_DOWN`. In builds with
+  `Z_FEATURE_ROUTER`, `listen` takes several values, as `connect` does.
+- The `connect` endpoints are the upstream's, tried in order as a client's are: the first that
+  opens is the upstream.
 - The upstream connection follows zenoh-pico's client retry and lease behaviour. While it is
   down, routing between buses and the local face continues, and the gateway redeclares its
   aggregated entities upstream when it reconnects.
@@ -315,33 +378,44 @@ connect = tcp/192.168.2.1:7447
 ### 11.1 Feature flag
 
 `Z_FEATURE_ROUTER`, off by default. It needs `Z_FEATURE_MULTI_THREAD`, `Z_FEATURE_UNICAST_PEER`,
-`Z_FEATURE_INTEREST`, and at least one link. Code for routing goes under `src/router/`.
+`Z_FEATURE_INTEREST`, `Z_FEATURE_PUBLICATION`, `Z_FEATURE_SUBSCRIPTION`, `Z_FEATURE_QUERY` and
+`Z_FEATURE_QUERYABLE`: the network-message encoder only has the cases for the features that
+are on, and the router re-encodes every kind of message. Code for routing goes under
+`src/session/router/`, which the CMake and Zephyr builds already pick up.
 
 ### 11.2 Several transports per session
 
-The largest change. A session holds exactly one transport (`_z_session_t._tp`), of one type.
-A router session holds up to `Z_ROUTER_MAX_TRANSPORTS` of them:
+A session holds exactly one transport (`_z_session_t._tp`), used in about 90 places. In peer
+mode, the extra peers of that transport share its link, buffers and sequence numbers, so a
+CAN bus and a TCP connection cannot share one transport. In router mode:
 
-- `_z_session_t` gets an array of transports when `Z_FEATURE_ROUTER` is on. Code that uses
-  `_tp` gets the transport through a helper, which for non-router sessions returns the single
-  transport, so client and peer builds are unchanged.
-- `_z_open` opens one transport per `listen` and `connect` endpoint and starts their tasks.
-- A listening CAN transport is already a unicast transport with a list of peers
-  (`_z_transport_unicast_t._peers`): each device is one peer, and so one bus face. The upstream
-  transport is a unicast client transport with a single peer.
+- `_tp` is the upstream: an ordinary client transport, opened by the existing client path.
+  `z_info`, the admin space, reconnection and the replay of the session's declarations keep
+  working unchanged.
+- Each `listen` endpoint is opened as a listening unicast transport in an array in the
+  session's router state. Each device is one peer of it, and so one bus face.
+- The read and lease tasks today decide between client and peer behaviour from the
+  session's mode. Each transport gets its own mode instead: client for the upstream, peer
+  behaviour (advertising `whatami = router`) for each bus.
 
-### 11.3 Hook
+### 11.3 Hooks
 
-Every transport hands received network messages, with their peer, to one function:
-`_z_handle_network_message` (`src/session/rx.c`). With `Z_FEATURE_ROUTER`, it calls the
-router's forwarding step first, then the existing local handling, which becomes the local face.
+The local face goes through the same paths as any other face:
 
-`_z_send_n_msg` already takes a target peer, which is what sending to one face needs.
+- Every transport hands received network messages, with their peer, to one function:
+  `_z_handle_network_message` (`src/session/rx.c`). In router mode it calls the router first,
+  which forwards to other faces and passes the message on to the existing local handling only
+  when the local face is in the route.
+- The session's own outgoing messages all go through `_z_send_n_msg`. In router mode it hands
+  them to the router as messages from the local face.
+- Sending to one face uses a helper that sends to one peer of any transport, factored out of
+  `_z_send_n_msg`.
 
 ### 11.4 Reuse
 
-- Network-message codec and the per-peer key-expression tables (`_z_transport_peer_common_t`).
-- Key-expression intersection and inclusion (`src/protocol/keyexpr.c`).
+- Network-message codec and the per-peer key-expression tables (`_z_transport_peer_common_t`,
+  resolved with `_z_get_keyexpr_from_wireexpr`).
+- Key-expression intersection and inclusion (`src/session/keyexpr.c`).
 - Interest handling (`src/session/interest.c`) for replies to current interests.
 - The CAN link's bus router role, allocator and beacon (`src/link/transport/can/can_link.c`).
 
@@ -353,16 +427,26 @@ router's forwarding step first, then the existing local handling, which becomes 
   liveliness tokens appearing and disappearing when a device leaves; no traffic on a bus for
   keys nobody there subscribes to.
 - Unit tests for the routing table and pending tables, with no transports.
-- On Zephyr: one board with two CAN FD controllers and Ethernet.
+- On Zephyr (phase 6): one board with two CAN FD controllers and Ethernet.
 
 ## 12. Phases
 
-1. Several transports per session; Push forwarding with declarations, one bus and upstream.
-2. Queries, with request ID remapping and final aggregation.
-3. Interest forwarding and write-side filtering. Several buses. Liveliness.
-4. Key-expression ID declaration on outgoing faces; route caching; counters.
+0. Prerequisites: the feature flag, a mode per transport, `whatami = router` in handshakes,
+   sending to one peer of any transport, and two fixes (Del attachments are lost in the
+   codec; remote declarations from different peers collide).
+1. Several transports per session; Push forwarding with declarations, upstream and any number
+   of buses; subscriber interests answered as in §6.5; subscribers redeclared upstream on
+   reconnection. Done.
+2. Queries, with request ID remapping and final aggregation; queryables aggregated upstream,
+   which is complete while any of the queryables it stands for is. Done.
+3. Interest forwarding and write-side filtering, upstream filtering by zenohd's declarations,
+   liveliness, and interests forwarded again on reconnection. Done.
+4. Key-expression ID declaration on device faces; route caching; counters in the admin space.
+   Done.
 5. Optional: a multicast face per bus, for high-rate traffic between devices on one bus
    without crossing it twice.
+6. Zephyr: the build option, waiting on CAN sockets that have no file descriptor, a gateway
+   example, and table sizes for the target's RAM. Until then the router is Linux only.
 
 ## 13. Open questions
 

@@ -1305,15 +1305,17 @@ _z_push_body_t gen_push_body(void) {
     _z_timestamp_t ts = gen_bool() ? gen_timestamp() : _z_timestamp_null();
     _z_source_info_t sinfo = gen_bool() ? gen_source_info() : _z_source_info_null();
     _z_m_push_commons_t commons = {._source_info = sinfo, ._timestamp = ts};
+    _z_bytes_t attachment = gen_bool() ? gen_bytes(16) : _z_bytes_null();
     if (isput) {
         return (_z_push_body_t){._is_put = true,
                                 ._body._put = {
                                     ._commons = commons,
                                     ._payload = gen_bytes(64),
                                     ._encoding = gen_encoding(),
+                                    ._attachment = attachment,
                                 }};
     } else {
-        return (_z_push_body_t){._is_put = false, ._body._del = {._commons = commons}};
+        return (_z_push_body_t){._is_put = false, ._body._del = {._commons = commons, ._attachment = attachment}};
     }
 }
 
@@ -1324,9 +1326,11 @@ void assert_eq_push_body(const _z_push_body_t *left, const _z_push_body_t *right
         assert_eq_encoding(&left->_body._put._encoding, &right->_body._put._encoding);
         assert_eq_timestamp(&left->_body._put._commons._timestamp, &right->_body._put._commons._timestamp);
         assert_eq_source_info(&left->_body._put._commons._source_info, &right->_body._put._commons._source_info);
+        assert_eq_bytes(&left->_body._put._attachment, &right->_body._put._attachment);
     } else {
         assert_eq_timestamp(&left->_body._del._commons._timestamp, &right->_body._del._commons._timestamp);
         assert_eq_source_info(&left->_body._del._commons._source_info, &right->_body._del._commons._source_info);
+        assert_eq_bytes(&left->_body._del._attachment, &right->_body._del._attachment);
     }
 }
 
@@ -1357,6 +1361,47 @@ void push_body_message(void) {
     _z_push_body_clear(&e_da);
     _z_zbuf_clear(&zbf);
     _z_wbuf_clear(&wbf);
+}
+
+// Deterministic round trip of a Put and a Del that both carry an attachment, as a bare push body and as the
+// body of a Request, so neither is left to the random generator.
+static _z_push_body_t gen_push_body_with_attachment(bool is_put) {
+    _z_m_push_commons_t commons = {._source_info = gen_source_info(), ._timestamp = gen_timestamp()};
+    if (is_put) {
+        return (_z_push_body_t){._is_put = true,
+                                ._body._put = {._commons = commons,
+                                               ._payload = gen_bytes(32),
+                                               ._encoding = gen_encoding(),
+                                               ._attachment = gen_bytes(16)}};
+    }
+    return (_z_push_body_t){._is_put = false, ._body._del = {._commons = commons, ._attachment = gen_bytes(16)}};
+}
+
+void push_body_attachment_roundtrip(void) {
+    printf("\n>> Put/Del with attachment\n");
+    for (int i = 0; i < 2; i++) {
+        bool is_put = (i == 0);
+        _z_wbuf_t wbf = gen_wbuf(UINT16_MAX);
+        _z_push_body_t e_da = gen_push_body_with_attachment(is_put);
+        assert(_z_push_body_encode(&wbf, &e_da) == _Z_RES_OK);
+
+        _z_zbuf_t zbf = _z_wbuf_to_zbuf(&wbf);
+        _z_push_body_t d_da = {0};
+        _z_arc_slice_t arcs = {0};
+        uint8_t header = _z_zbuf_read(&zbf);
+        assert(_Z_MID(header) == (is_put ? _Z_MID_Z_PUT : _Z_MID_Z_DEL));
+        assert(_Z_HAS_FLAG(header, _Z_FLAG_Z_Z));
+        assert(_z_push_body_decode(&d_da, &zbf, header, &arcs) == _Z_RES_OK);
+        assert(d_da._is_put == is_put);
+        const _z_bytes_t *d_att = is_put ? &d_da._body._put._attachment : &d_da._body._del._attachment;
+        assert(_z_bytes_len(d_att) == 16);
+        assert_eq_push_body(&e_da, &d_da);
+
+        _z_push_body_clear(&d_da);
+        _z_push_body_clear(&e_da);
+        _z_zbuf_clear(&zbf);
+        _z_wbuf_clear(&wbf);
+    }
 }
 
 _z_msg_query_t gen_query(void) {
@@ -1615,6 +1660,33 @@ void request_message(void) {
     uint8_t header = _z_zbuf_read(&zbf);
     z_result_t ret = _z_request_decode(&decoded, &zbf, header, &arcs, _Z_KEYEXPR_MAPPING_LOCAL);
     assert(_Z_RES_OK == ret);
+    assert_eq_request(&expected, &decoded);
+    _z_n_msg_request_clear(&decoded);
+    _z_n_msg_request_clear(&expected);
+    _z_zbuf_clear(&zbf);
+    _z_wbuf_clear(&wbf);
+}
+
+void request_del_attachment_roundtrip(void) {
+    printf("\n>> Request Del with attachment\n");
+    _z_wbuf_t wbf = gen_wbuf(UINT16_MAX);
+    _z_push_body_t body = gen_push_body_with_attachment(false);
+    _z_n_msg_request_t expected = {
+        ._rid = gen_zint(),
+        ._key = gen_wireexpr(),
+        ._ext_qos = _Z_N_QOS_DEFAULT,
+        ._ext_timestamp = _z_timestamp_null(),
+        ._tag = _Z_REQUEST_DEL,
+        ._body._del = body._body._del,
+    };
+    assert(_z_request_encode(&wbf, &expected) == _Z_RES_OK);
+    _z_n_msg_request_t decoded = {0};
+    _z_arc_slice_t arcs = {0};
+    _z_zbuf_t zbf = _z_wbuf_to_zbuf(&wbf);
+    uint8_t header = _z_zbuf_read(&zbf);
+    assert(_z_request_decode(&decoded, &zbf, header, &arcs, _Z_KEYEXPR_MAPPING_LOCAL) == _Z_RES_OK);
+    assert(decoded._tag == _Z_REQUEST_DEL);
+    assert(_z_bytes_len(&decoded._body._del._attachment) == 16);
     assert_eq_request(&expected, &decoded);
     _z_n_msg_request_clear(&decoded);
     _z_n_msg_request_clear(&expected);
@@ -2338,6 +2410,7 @@ int main(void) {
         // Zenoh messages
         declare_message();
         push_body_message();
+        push_body_attachment_roundtrip();
         query_message();
         query_message_anyke();
         err_message();
@@ -2347,6 +2420,7 @@ int main(void) {
         // Network messages
         push_message();
         request_message();
+        request_del_attachment_roundtrip();
         response_message();
         response_final_message();
         oam_message();

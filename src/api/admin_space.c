@@ -17,6 +17,7 @@
 #include "zenoh-pico/api/encoding.h"
 #include "zenoh-pico/api/primitives.h"
 #include "zenoh-pico/net/primitives.h"
+#include "zenoh-pico/session/router.h"
 #include "zenoh-pico/session/utils.h"
 #include "zenoh-pico/utils/json_encoder.h"
 
@@ -97,6 +98,17 @@ static z_result_t _ze_admin_space_pico_session_ke(z_owned_keyexpr_t *ke, const z
     };
     return _ze_admin_space_build_ke(ke, zid, segments, 2);
 }
+
+#if Z_FEATURE_ROUTER == 1
+// ke = _Z_KEYEXPR_AT / ZID / _Z_KEYEXPR_PICO / _Z_KEYEXPR_ROUTER
+static z_result_t _ze_admin_space_pico_router_ke(z_owned_keyexpr_t *ke, const z_id_t *zid) {
+    static const _ze_admin_space_ke_segment_t segments[] = {
+        {_Z_KEYEXPR_PICO, _Z_KEYEXPR_PICO_LEN},
+        {_Z_KEYEXPR_ROUTER, _Z_KEYEXPR_ROUTER_LEN},
+    };
+    return _ze_admin_space_build_ke(ke, zid, segments, 2);
+}
+#endif
 
 // ke = _Z_KEYEXPR_AT / ZID / _Z_KEYEXPR_PICO / _Z_KEYEXPR_SESSION / _Z_KEYEXPR_TRANSPORTS
 static z_result_t _ze_admin_space_pico_transports_ke(z_owned_keyexpr_t *ke, const z_id_t *zid) {
@@ -633,6 +645,36 @@ static z_result_t _ze_admin_space_encode_pico_transport_0_peers(_z_json_encoder_
     return ret;
 }
 
+#if Z_FEATURE_ROUTER == 1
+static z_result_t _ze_admin_space_write_u64(_z_json_encoder_t *je, const char *key, uint64_t value) {
+    _Z_RETURN_IF_ERR(_z_json_encoder_write_key(je, key));
+    return _z_json_encoder_write_u64(je, value);
+}
+
+// The gateway router's tables in use and its counters.
+static z_result_t _ze_admin_space_encode_pico_router(_z_json_encoder_t *je, void *ctx) {
+    _z_session_t *session = (_z_session_t *)ctx;
+    _z_router_info_t info;
+    _z_router_info(session, &info);
+    const _z_router_stats_t *st = &info._stats;
+    _Z_RETURN_IF_ERR(_z_json_encoder_start_object(je));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "devices", info._faces));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "entities", info._entities));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "interests", info._interests));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "pending_queries", info._pending_requests));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "keyexpr_ids", info._wire_keys));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "publications_forwarded", st->_pushes_forwarded));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "publications_kept_from_upstream", st->_pushes_kept_upstream));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "queries_forwarded", st->_requests_forwarded));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "queries_answered_at_once", st->_requests_answered));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "send_failures", st->_send_failures));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "entities_dropped", st->_entities_dropped));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "interests_dropped", st->_interests_dropped));
+    _Z_RETURN_IF_ERR(_ze_admin_space_write_u64(je, "keyexpr_ids_declared", st->_keyexprs_declared));
+    return _z_json_encoder_end_object(je);
+}
+#endif
+
 static z_result_t _ze_admin_space_reply_if_intersects(const z_loaned_query_t *query, const z_loaned_keyexpr_t *ke,
                                                       void *ctx, _ze_admin_space_reply_list_t **replies,
                                                       _ze_admin_space_encode_fn_t encode) {
@@ -796,6 +838,13 @@ static void _ze_admin_space_query_handle_pico(const z_loaned_query_t *query, _z_
                                            _ZP_ARRAY_SIZE(_ze_admin_space_pico_endpoints), replies);
 
     _ze_admin_space_query_handle_pico_transport_0_peers(query, session, replies);
+#if Z_FEATURE_ROUTER == 1
+    if (session->_mode == Z_WHATAMI_ROUTER) {
+        static const _ze_admin_space_endpoint_t router_endpoint = {"pico/router", _ze_admin_space_pico_router_ke,
+                                                                   _ze_admin_space_encode_pico_router};
+        _ze_admin_space_try_reply(query, session, replies, &router_endpoint);
+    }
+#endif
 }
 
 #if Z_FEATURE_CONNECTIVITY == 1
@@ -1316,37 +1365,41 @@ z_result_t zp_start_admin_space(z_loaned_session_t *zs) {
 
 #if Z_FEATURE_CONNECTIVITY == 1
 #if Z_FEATURE_PUBLICATION == 1
-err_transport_listener: {
-    z_result_t undeclare_transport_listener_ret =
-        _ze_admin_space_undeclare_transport_listener(zs, session->_admin_space_transport_listener_id);
-    if (undeclare_transport_listener_ret == _Z_RES_OK) {
-        session->_admin_space_transport_listener_id = 0;
-    } else if (ret == _Z_RES_OK) {
-        ret = undeclare_transport_listener_ret;
+err_transport_listener:
+    {
+        z_result_t undeclare_transport_listener_ret =
+            _ze_admin_space_undeclare_transport_listener(zs, session->_admin_space_transport_listener_id);
+        if (undeclare_transport_listener_ret == _Z_RES_OK) {
+            session->_admin_space_transport_listener_id = 0;
+        } else if (ret == _Z_RES_OK) {
+            ret = undeclare_transport_listener_ret;
+        }
     }
-}
 #endif
 
-err_session_queryable: {
-    z_result_t undeclare_queryable_ret =
-        _ze_admin_space_undeclare_queryable(zs, session->_admin_space_session_queryable_id);
-    if (undeclare_queryable_ret == _Z_RES_OK) {
-        session->_admin_space_session_queryable_id = 0;
-    } else if (ret == _Z_RES_OK) {
-        ret = undeclare_queryable_ret;
+err_session_queryable:
+    {
+        z_result_t undeclare_queryable_ret =
+            _ze_admin_space_undeclare_queryable(zs, session->_admin_space_session_queryable_id);
+        if (undeclare_queryable_ret == _Z_RES_OK) {
+            session->_admin_space_session_queryable_id = 0;
+        } else if (ret == _Z_RES_OK) {
+            ret = undeclare_queryable_ret;
+        }
     }
-}
 #endif
 
 #if Z_FEATURE_CONNECTIVITY == 1
-err_queryable: {
-    z_result_t undeclare_queryable_ret = _ze_admin_space_undeclare_queryable(zs, session->_admin_space_queryable_id);
-    if (undeclare_queryable_ret == _Z_RES_OK) {
-        session->_admin_space_queryable_id = 0;
-    } else if (ret == _Z_RES_OK) {
-        ret = undeclare_queryable_ret;
+err_queryable:
+    {
+        z_result_t undeclare_queryable_ret =
+            _ze_admin_space_undeclare_queryable(zs, session->_admin_space_queryable_id);
+        if (undeclare_queryable_ret == _Z_RES_OK) {
+            session->_admin_space_queryable_id = 0;
+        } else if (ret == _Z_RES_OK) {
+            ret = undeclare_queryable_ret;
+        }
     }
-}
 #endif
 out:
     _z_session_admin_space_mutex_unlock(session);

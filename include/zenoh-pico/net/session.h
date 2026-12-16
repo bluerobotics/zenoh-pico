@@ -27,6 +27,7 @@
 #include "zenoh-pico/session/liveliness.h"
 #include "zenoh-pico/session/matching.h"
 #include "zenoh-pico/session/queryable.h"
+#include "zenoh-pico/session/router.h"
 #include "zenoh-pico/session/session.h"
 #include "zenoh-pico/session/subscription.h"
 #include "zenoh-pico/utils/config.h"
@@ -127,9 +128,13 @@ typedef struct _z_session_t {
 #endif
 #endif  // Z_FEATURE_MULTI_THREAD == 1
 
-    // Zenoh-pico is considering a single transport per session.
+    // Zenoh-pico is considering a single transport per session. In router mode it is the upstream, and
+    // _router holds the downstream transports.
     z_whatami_t _mode;
     _z_transport_t _tp;
+#if Z_FEATURE_ROUTER == 1
+    _z_router_t _router;
+#endif
 
     // Zenoh PID
     _z_id_t _local_zid;
@@ -165,7 +170,7 @@ typedef struct _z_session_t {
 
 #if Z_FEATURE_LIVELINESS == 1
     _z_declared_keyexpr_intmap_t _local_tokens;
-    _z_keyexpr_intmap_t _remote_tokens;
+    _z_remote_token_slist_t *_remote_tokens;
 #if Z_FEATURE_QUERY == 1
     uint32_t _liveliness_query_id;
     _z_liveliness_pending_query_intmap_t _liveliness_pending_queries;

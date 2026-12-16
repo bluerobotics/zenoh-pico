@@ -1022,7 +1022,8 @@ z_result_t z_info_peers_zid(const z_loaned_session_t *zs, z_moved_closure_zid_t 
 }
 
 z_result_t z_info_routers_zid(const z_loaned_session_t *zs, z_moved_closure_zid_t *callback) {
-    if (_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_CLIENT) {
+    // A router's upstream is a client transport too.
+    if ((_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_CLIENT) && (_Z_RC_IN_VAL(zs)->_mode != Z_WHATAMI_ROUTER)) {
         return _Z_RES_OK;
     }
     // Call transport function

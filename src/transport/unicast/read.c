@@ -376,6 +376,22 @@ static z_result_t _zp_unicast_process_peer_event(_z_transport_unicast_t *ztu) {
 }
 #endif
 
+#if Z_FEATURE_ROUTER == 1
+z_result_t _zp_unicast_read_client_ready(_z_transport_unicast_t *ztu) {
+    _z_transport_peer_unicast_t *curr_peer = _z_transport_peer_unicast_slist_value(ztu->_peers);
+    if (curr_peer == NULL) {
+        _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_RX_FAILED);
+    }
+    size_t to_read = 0;
+    if (!_z_unicast_client_read(ztu, curr_peer, &to_read)) {
+        return _Z_NO_DATA_PROCESSED;
+    }
+    return _z_unicast_process_messages(ztu, curr_peer, to_read);
+}
+
+z_result_t _zp_unicast_read_peers_ready(_z_transport_unicast_t *ztu) { return _zp_unicast_process_peer_event(ztu); }
+#endif
+
 _z_fut_fn_result_t _zp_unicast_read_task_fn(void *ztu_arg, _z_executor_t *executor) {
     _z_transport_unicast_t *ztu = (_z_transport_unicast_t *)ztu_arg;
     if (ztu->_common._state == _Z_TRANSPORT_STATE_CLOSED) {
@@ -384,7 +400,7 @@ _z_fut_fn_result_t _zp_unicast_read_task_fn(void *ztu_arg, _z_executor_t *execut
         return _z_fut_fn_result_suspend();
     }
 
-    z_whatami_t mode = _z_transport_common_get_session(&ztu->_common)->_mode;
+    z_whatami_t mode = ztu->_common._mode;
     if (mode == Z_WHATAMI_CLIENT) {
         _z_transport_peer_unicast_t *curr_peer = _z_transport_peer_unicast_slist_value(ztu->_peers);
         assert(curr_peer != NULL);

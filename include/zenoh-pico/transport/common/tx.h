@@ -36,6 +36,11 @@ z_result_t _z_transport_tx_send_t_msg(_z_transport_common_t *ztc, const _z_trans
 z_result_t _z_transport_tx_send_t_msg_wrapper(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg);
 z_result_t _z_send_t_msg(_z_transport_t *zt, const _z_transport_message_t *t_msg);
 z_result_t _z_link_send_t_msg(const _z_link_t *zl, const _z_transport_message_t *t_msg, _z_sys_net_socket_t *socket);
+// Sends a network message on a unicast transport: to its one peer in client mode, otherwise to `peer`,
+// or to all its peers when `peer` is NULL. Takes the transport's peer and tx mutexes.
+z_result_t _z_transport_unicast_send_n_msg(_z_transport_unicast_t *ztu, const _z_network_message_t *z_msg,
+                                           z_reliability_t reliability, z_congestion_control_t cong_ctrl,
+                                           _z_transport_peer_unicast_t *peer);
 z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *n_msg, z_reliability_t reliability,
                          z_congestion_control_t cong_ctrl, void *peer);
 z_result_t _z_send_n_batch(_z_session_t *zn, z_congestion_control_t cong_ctrl);

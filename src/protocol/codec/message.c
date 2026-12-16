@@ -260,7 +260,8 @@ z_result_t _z_push_body_encode(_z_wbuf_t *wbf, const _z_push_body_t *pshb) {
                            pshb->_body._put._commons._source_info._source_sn != 0 ||
                            pshb->_body._put._commons._source_info._source_id.eid != 0;
 
-    bool has_attachment = pshb->_is_put && _z_bytes_check(&pshb->_body._put._attachment);
+    const _z_bytes_t *attachment = pshb->_is_put ? &pshb->_body._put._attachment : &pshb->_body._del._attachment;
+    bool has_attachment = _z_bytes_check(attachment);
     bool has_timestamp = _z_timestamp_check(&pshb->_body._put._commons._timestamp);
     bool has_encoding = false;
     if (has_source_info || has_attachment) {
@@ -294,7 +295,7 @@ z_result_t _z_push_body_encode(_z_wbuf_t *wbf, const _z_push_body_t *pshb) {
     }
     if (has_attachment) {
         _Z_RETURN_IF_ERR(_z_uint8_encode(wbf, _Z_MSG_EXT_ENC_ZBUF | 0x03));
-        _Z_RETURN_IF_ERR(_z_bytes_encode(wbf, &pshb->_body._put._attachment));
+        _Z_RETURN_IF_ERR(_z_bytes_encode(wbf, attachment));
     }
     if (pshb->_is_put) {
         _Z_RETURN_IF_ERR(_z_bytes_encode(wbf, &pshb->_body._put._payload));
@@ -318,7 +319,8 @@ z_result_t _z_push_body_decode_extensions(_z_msg_ext_t *extension, void *ctx) {
             } else {
                 _Z_RETURN_IF_ERR(_z_slice_copy(&s, &extension->_body._zbuf._val));
             }
-            ret = _z_bytes_from_slice(&pshb->_body._put._attachment, &s);
+            _z_bytes_t *attachment = pshb->_is_put ? &pshb->_body._put._attachment : &pshb->_body._del._attachment;
+            ret = _z_bytes_from_slice(attachment, &s);
             break;
         }
         default:

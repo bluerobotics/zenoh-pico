@@ -203,7 +203,7 @@ z_result_t _z_unicast_handshake_listen(_z_transport_unicast_establish_param_t *p
                                        const _z_id_t *local_zid, z_whatami_t mode, _z_sys_net_socket_t *socket) {
     z_clock_t recv_deadline = z_clock_now();
     z_clock_advance_ms(&recv_deadline, Z_TRANSPORT_ACCEPT_TIMEOUT);
-    assert(mode == Z_WHATAMI_PEER);
+    assert((mode == Z_WHATAMI_PEER) || (mode == Z_WHATAMI_ROUTER));
     // Read t message from link
     _z_transport_message_t tmsg = {0};
     z_result_t ret = _z_link_recv_t_msg(&tmsg, zl, socket, recv_deadline);

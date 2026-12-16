@@ -25,6 +25,15 @@ extern "C" {
 #if Z_FEATURE_UNICAST_TRANSPORT == 1
 z_result_t _zp_unicast_read(_z_transport_unicast_t *ztu, bool single_read);
 _z_fut_fn_result_t _zp_unicast_read_task_fn(void *ztu_arg, _z_executor_t *executor);
+#if Z_FEATURE_ROUTER == 1
+// For the router's read task, once a socket wait marked the transport's peers that have data
+// (_pending). Reads and handles one batch from a client transport's peer: _Z_NO_DATA_PROCESSED when
+// no whole batch has arrived yet, an error when the transport failed.
+z_result_t _zp_unicast_read_client_ready(_z_transport_unicast_t *ztu);
+// Reads and handles the data of every pending peer of a peer-mode transport, dropping peers whose
+// socket closed.
+z_result_t _zp_unicast_read_peers_ready(_z_transport_unicast_t *ztu);
+#endif
 #endif
 
 #ifdef __cplusplus

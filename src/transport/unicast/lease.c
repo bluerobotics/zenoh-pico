@@ -77,6 +77,7 @@ _z_fut_fn_result_t _zp_unicast_failed_result(_z_transport_unicast_t *ztu, _z_exe
 #if Z_FEATURE_LIVELINESS == 1 && Z_FEATURE_SUBSCRIPTION == 1
     _z_liveliness_subscription_undeclare_all(zs);
 #endif
+    _z_interest_clear_remote_declares(zs);
 #if Z_FEATURE_CONNECTIVITY == 1
     _z_connectivity_peer_event_data_t disconnected_peer = {0};
     uint16_t mtu = 0;
@@ -133,7 +134,7 @@ _z_fut_fn_result_t _zp_unicast_lease_task_fn(void *ztu_arg, _z_executor_t *execu
         return _z_fut_fn_result_suspend();
     }
 
-    z_whatami_t mode = _z_transport_common_get_session(&ztu->_common)->_mode;
+    z_whatami_t mode = ztu->_common._mode;
 
     if (mode == Z_WHATAMI_CLIENT) {
         _z_transport_peer_unicast_t *curr_peer = _z_transport_peer_unicast_slist_value(ztu->_peers);
@@ -177,7 +178,7 @@ _z_fut_fn_result_t _zp_unicast_keep_alive_task_fn(void *ztu_arg, _z_executor_t *
         return _z_fut_fn_result_suspend();
     }
 
-    z_whatami_t mode = _z_transport_common_get_session(&ztu->_common)->_mode;
+    z_whatami_t mode = ztu->_common._mode;
     if (mode == Z_WHATAMI_CLIENT) {
         assert(_z_transport_peer_unicast_slist_value(ztu->_peers) != NULL);
         if (!ztu->_common._transmitted) {

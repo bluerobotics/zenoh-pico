@@ -184,7 +184,7 @@ z_result_t _z_write(_z_session_t *zn, const _z_declared_keyexpr_t *keyexpr, _z_b
                                        source_info);
                 break;
             case Z_SAMPLE_KIND_DELETE:
-                _z_n_msg_make_push_del(&msg, &wireexpr, qos, timestamp, reliability, source_info);
+                _z_n_msg_make_push_del(&msg, &wireexpr, qos, timestamp, attachment, reliability, source_info);
                 break;
             default:
                 _Z_ERROR_RETURN(_Z_ERR_GENERIC);
@@ -551,6 +551,12 @@ z_result_t _z_query(const _z_session_rc_t *session, _z_optional_id_t querier_id,
     bool allow_local = _z_locality_allows_local(allowed_destination);
     bool allow_remote = _z_locality_allows_remote(allowed_destination);
     size_t remote_targets = allow_remote ? _z_transport_get_peers_count(&zn->_tp) : 0;
+#if Z_FEATURE_ROUTER == 1
+    if (zn->_mode == Z_WHATAMI_ROUTER) {
+        // The router answers every query it routes with one final, upstream or not.
+        remote_targets = allow_remote ? 1 : 0;
+    }
+#endif
 #if Z_FEATURE_LOCAL_QUERYABLE == 1
     size_t remaining_finals = (allow_local ? 1 : 0) + remote_targets;
 #else
@@ -684,8 +690,8 @@ z_result_t _z_remove_interest(_z_session_t *zn, uint32_t interest_id) {
     if (sintr == NULL) {
         _Z_ERROR_RETURN(_Z_ERR_ENTITY_UNKNOWN);
     }
-    // Build the declare message to send on the wire (only needed in client mode or multicast transport)
-    if (zn->_mode == Z_WHATAMI_CLIENT
+    // Build the declare message to send on the wire (only needed in client or router mode or multicast transport)
+    if (zn->_mode == Z_WHATAMI_CLIENT || zn->_mode == Z_WHATAMI_ROUTER
 #if Z_FEATURE_MULTICAST_DECLARATIONS == 1
         || (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)
 #endif

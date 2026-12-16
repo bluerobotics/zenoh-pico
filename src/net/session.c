@@ -106,7 +106,14 @@ static z_result_t _z_locators_by_config(_z_config_t *config, _z_string_svec_t *l
 #endif
 
     if (listen_len > 0) {
-        _zp_config_insert(config, Z_CONFIG_MODE_KEY, Z_CONFIG_MODE_PEER);
+#if Z_FEATURE_ROUTER == 1
+        // A router listens too; anything else that listens is a peer.
+        char *s_mode = _z_config_get(config, Z_CONFIG_MODE_KEY);
+        if ((s_mode == NULL) || !_z_str_eq(s_mode, Z_CONFIG_MODE_ROUTER))
+#endif
+        {
+            _zp_config_insert(config, Z_CONFIG_MODE_KEY, Z_CONFIG_MODE_PEER);
+        }
     }
 
     return _Z_RES_OK;
@@ -121,6 +128,10 @@ static z_result_t _z_config_get_mode(const _z_config_t *config, z_whatami_t *mod
             *mode = Z_WHATAMI_CLIENT;
         } else if (_z_str_eq(s_mode, Z_CONFIG_MODE_PEER) == true) {
             *mode = Z_WHATAMI_PEER;
+#if Z_FEATURE_ROUTER == 1
+        } else if (_z_str_eq(s_mode, Z_CONFIG_MODE_ROUTER) == true) {
+            *mode = Z_WHATAMI_ROUTER;
+#endif
         } else {
             _Z_ERROR("Trying to configure an invalid mode: %s", s_mode);
             _Z_ERROR_LOG(_Z_ERR_CONFIG_INVALID_MODE);
@@ -135,7 +146,9 @@ static z_result_t _z_open_inner(_z_session_rc_t *zs, _z_string_t *locator, const
     z_result_t ret = _Z_RES_OK;
     _z_session_t *zn = _Z_RC_IN_VAL(zs);
 
-    ret = _z_new_transport(&zn->_tp, zid, locator, zn->_mode, peer_op, config, &_Z_RC_IN_VAL(zs)->_runtime);
+    // A router's _tp is its upstream, a client of the router it connects to.
+    z_whatami_t mode = (zn->_mode == Z_WHATAMI_ROUTER) ? Z_WHATAMI_CLIENT : zn->_mode;
+    ret = _z_new_transport(&zn->_tp, zid, locator, mode, peer_op, config, &_Z_RC_IN_VAL(zs)->_runtime);
     if (ret != _Z_RES_OK) {
         return ret;
     }
@@ -381,6 +394,43 @@ z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locato
     return _Z_RES_OK;
 }
 
+#if Z_FEATURE_ROUTER == 1
+// Opens a downstream transport for each listen locator. They stay open while the upstream reconnects,
+// so a reopen finds them open and leaves them.
+static z_result_t _z_open_router_listeners(_z_session_rc_t *zs, const _z_string_svec_t *listen_locators,
+                                           const _z_id_t *zid, _z_config_t *config) {
+    _z_session_t *zn = _Z_RC_IN_VAL(zs);
+    _z_router_t *router = &zn->_router;
+    if (router->_down_len > 0) {
+        return _Z_RES_OK;
+    }
+    size_t listen_len = _z_string_svec_len(listen_locators);
+    if (listen_len == 0) {
+        _Z_ERROR("Router mode needs at least one listen locator");
+        _Z_ERROR_RETURN(_Z_ERR_CONFIG_LOCATOR_INVALID);
+    }
+    if (listen_len > Z_ROUTER_MAX_DOWN) {
+        _Z_ERROR("Router mode supports at most %d listen locators", Z_ROUTER_MAX_DOWN);
+        _Z_ERROR_RETURN(_Z_ERR_CONFIG_LOCATOR_INVALID);
+    }
+    for (size_t i = 0; i < listen_len; i++) {
+        _z_string_t *locator = _z_string_svec_get(listen_locators, i);
+        _z_transport_t *down = &router->_down[i];
+        z_result_t ret =
+            _z_new_transport(down, zid, locator, Z_WHATAMI_ROUTER, _Z_PEER_OP_LISTEN, config, &zn->_runtime);
+        if (ret != _Z_RES_OK) {
+            _Z_ERROR("Failed to open listen locator: %.*s (ret=%d)", (int)_z_string_len(locator),
+                     _z_string_data(locator), ret);
+            return ret;
+        }
+        _z_transport_get_common(down)->_session = _z_session_rc_clone_as_weak(zs);
+        _z_transport_get_common(down)->_state = _Z_TRANSPORT_STATE_OPEN;
+        router->_down_len++;
+    }
+    return _Z_RES_OK;
+}
+#endif
+
 static inline z_result_t _z_validate_open_timeout(int32_t timeout_ms) {
     return (timeout_ms >= -1) ? _Z_RES_OK : _Z_ERR_CONFIG_INVALID_VALUE;
 }
@@ -401,8 +451,8 @@ z_result_t _z_open_locators(_z_session_rc_t *zn, const _z_string_svec_t *listen_
         return _Z_ERR_CONFIG_LOCATOR_INVALID;
     }
 
-    if (listen_len > 1) {
-        _Z_ERROR("Multiple listen locators are not supported in zenoh-pico");
+    if ((listen_len > 1) && (mode != Z_WHATAMI_ROUTER)) {
+        _Z_ERROR("Multiple listen locators are only supported in router mode");
         return _Z_ERR_CONFIG_LOCATOR_INVALID;
     }
 
@@ -460,6 +510,12 @@ z_result_t _z_open_locators(_z_session_rc_t *zn, const _z_string_svec_t *listen_
             return _z_open_locators_peer(zn, listen_locator, connect_locators, zid, config, listen_timeout_ms,
                                          listen_exit_on_failure, connect_timeout_ms, connect_exit_on_failure);
         }
+
+#if Z_FEATURE_ROUTER == 1
+        case Z_WHATAMI_ROUTER:
+            _Z_RETURN_IF_ERR(_z_open_locators_client(zn, connect_locators, zid, config, connect_timeout_ms));
+            return _z_open_router_listeners(zn, listen_locators, zid, config);
+#endif
 
         default:
             return _Z_ERR_CONFIG_INVALID_MODE;
@@ -584,6 +640,11 @@ _z_fut_fn_result_t _z_client_reopen_task_fn(void *ztc_arg, _z_executor_t *execut
     }
 
     tc->_tasks = tasks_handles;
+#if Z_FEATURE_ROUTER == 1
+    if (s->_mode == Z_WHATAMI_ROUTER) {
+        _z_router_upstream_reopened(s);
+    }
+#endif
     if (!_z_network_message_slist_is_empty(s->_declaration_cache)) {
         _z_network_message_slist_t *iter = s->_declaration_cache;
         while (iter != NULL) {
@@ -723,7 +784,9 @@ _z_config_t *_z_info(const _z_session_t *zn) {
 
         switch (zn->_tp._type) {
             case _Z_TRANSPORT_UNICAST_TYPE:
-                _zp_unicast_info_session(&zn->_tp, ps, zn->_mode);
+                // A router's _tp is the client transport to its upstream.
+                _zp_unicast_info_session(&zn->_tp, ps,
+                                         (zn->_mode == Z_WHATAMI_ROUTER) ? (int)Z_WHATAMI_CLIENT : (int)zn->_mode);
                 break;
             case _Z_TRANSPORT_MULTICAST_TYPE:
             case _Z_TRANSPORT_RAWETH_TYPE:
@@ -755,6 +818,13 @@ z_result_t _zp_start_transport_tasks(_z_session_t *zn) {
             tasks[_Z_TRANSPORT_TASK_READ] = _zp_unicast_read_task_fn;
 #if Z_FEATURE_UNICAST_PEER == 1
             tasks[_Z_TRANSPORT_TASK_ADD_PEERS] = _zp_add_peers_task_fn;
+#endif
+#if Z_FEATURE_ROUTER == 1
+            if (zn->_mode == Z_WHATAMI_ROUTER) {
+                // The router's read task reads the upstream along with the downstream transports.
+                tasks[_Z_TRANSPORT_TASK_READ] = NULL;
+                _Z_RETURN_IF_ERR(_z_router_start_tasks(zn));
+            }
 #endif
 
             for (size_t i = 0; i < _ZP_ARRAY_SIZE(tasks); i++) {

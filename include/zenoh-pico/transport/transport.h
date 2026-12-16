@@ -52,6 +52,10 @@ typedef struct {
     z_whatami_t _remote_whatami;
     volatile bool _received;
     _z_resource_slist_t *_remote_resources;
+#if Z_FEATURE_ROUTER == 1
+    // The router face of a device; _Z_ROUTER_FACE_NONE (0) for any other peer.
+    uint8_t _face;
+#endif
 #if Z_FEATURE_CONNECTIVITY == 1
     _z_string_t _link_src;
     _z_string_t _link_dst;
@@ -188,6 +192,12 @@ typedef struct {
     // Zenoh priority of the batch being built: the highest of its messages.
     uint8_t _tx_priority;
 #endif
+    // How the transport behaves: Z_WHATAMI_CLIENT (one peer, the one it connected to) or
+    // Z_WHATAMI_PEER (any number of peers). Set when the transport is created.
+    z_whatami_t _mode;
+    // What this node advertises in handshakes on this transport: Z_WHATAMI_CLIENT, Z_WHATAMI_PEER,
+    // or Z_WHATAMI_ROUTER for a router's listening transports.
+    z_whatami_t _whatami;
     // Here we assume the value is set only by the session _z_open
     // and after it only read by the transport tasks, so we don't need to make it atomic or protect it with mutexes.
     _z_transport_state_t _state;

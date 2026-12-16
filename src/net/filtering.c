@@ -229,8 +229,8 @@ z_result_t _z_write_filter_create(const _z_session_rc_t *zn, _z_write_filter_t *
                                   const _z_declared_keyexpr_t *keyexpr, uint8_t interest_flag, bool complete,
                                   z_locality_t locality) {
     uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;
-    if (_Z_RC_IN_VAL(zn)->_mode == Z_WHATAMI_CLIENT) {
-        // Add client specific flags
+    if ((_Z_RC_IN_VAL(zn)->_mode == Z_WHATAMI_CLIENT) || (_Z_RC_IN_VAL(zn)->_mode == Z_WHATAMI_ROUTER)) {
+        // Add client specific flags (a router asks its upstream as a client)
         flags |= _Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_AGGREGATE | _Z_INTEREST_FLAG_FUTURE;
     } else if (_Z_RC_IN_VAL(zn)->_mode == Z_WHATAMI_PEER && _z_session_has_router_peer(_Z_RC_IN_VAL(zn))) {
         // Add additional flags when in peer mode and connected to a router

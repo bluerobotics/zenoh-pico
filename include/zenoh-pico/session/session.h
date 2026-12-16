@@ -286,6 +286,31 @@ _Z_ELEM_DEFINE(_z_declare_data, _z_declare_data_t, _z_declare_data_size, _z_decl
                _z_noop_move, _z_noop_eq, _z_noop_cmp, _z_noop_hash)
 _Z_SLIST_DEFINE(_z_declare_data, _z_declare_data_t, true)
 
+// A liveliness token declared by a remote node. Token ids are only unique per declaring node, so a token is
+// identified by its id together with the peer it was received from.
+typedef struct {
+    _z_keyexpr_t _key;
+    _z_transport_peer_common_t *_peer;
+    uint32_t _id;
+} _z_remote_token_t;
+
+static inline void _z_remote_token_clear(_z_remote_token_t *token) { _z_keyexpr_clear(&token->_key); }
+static inline size_t _z_remote_token_size(_z_remote_token_t *token) {
+    _ZP_UNUSED(token);
+    return sizeof(_z_remote_token_t);
+}
+static inline void _z_remote_token_copy(_z_remote_token_t *dst, const _z_remote_token_t *src) {
+    dst->_peer = src->_peer;
+    dst->_id = src->_id;
+    _z_keyexpr_copy(&dst->_key, &src->_key);
+}
+static inline bool _z_remote_token_eq(const _z_remote_token_t *left, const _z_remote_token_t *right) {
+    return (left->_id == right->_id) && (left->_peer == right->_peer);
+}
+_Z_ELEM_DEFINE(_z_remote_token, _z_remote_token_t, _z_remote_token_size, _z_remote_token_clear, _z_remote_token_copy,
+               _z_noop_move, _z_remote_token_eq, _z_noop_cmp, _z_noop_hash)
+_Z_SLIST_DEFINE(_z_remote_token, _z_remote_token_t, true)
+
 #ifdef __cplusplus
 }
 #endif
