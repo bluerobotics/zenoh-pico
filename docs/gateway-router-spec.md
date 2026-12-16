@@ -129,10 +129,10 @@ All of these are compile-time constants with `#ifndef` defaults:
 |---|---|---|
 | `Z_ROUTER_MAX_DOWN` | Listen transports (buses) | 4 |
 | `Z_ROUTER_MAX_FACES` | Faces of all kinds, local and upstream included; at most 64 | 32 |
-| `Z_ROUTER_MAX_ENTITIES` | Subscribers and queryables of all faces | 64 |
-| `Z_ROUTER_MAX_KEYS` | Distinct (kind, key expression) pairs, each declared once upstream | 32 |
+| `Z_ROUTER_MAX_ENTITIES` | Subscribers, queryables and tokens of all faces, zenohd's included | 96 |
+| `Z_ROUTER_MAX_KEYS` | Distinct (kind, key expression) pairs | 64 |
 | `Z_ROUTER_MAX_PENDING_REQUESTS` | Forwarded queries in flight | 16 |
-| `Z_ROUTER_MAX_PENDING_INTERESTS` | Forwarded interests in flight (phase 3) | 8 |
+| `Z_ROUTER_MAX_INTERESTS` | Interests of all faces: future ones, and current ones waiting for zenohd | 32 |
 | `Z_ROUTER_REQUEST_TIMEOUT_MS` | Longest a forwarded query waits for its finals, and the wait for one with no timeout | 10000 |
 
 When a table is full:
@@ -265,13 +265,28 @@ When a face sends an `Interest`:
 
 The gateway's own interests upstream exist only while a face below needs them.
 
-Until phase 3, the gateway does not know what zenohd's side declares, and sends every
-publication and query upstream. It answers an interest in subscribers or queryables itself, from
-any face, with one entity of each kind asked for on the interest's key (on `**` when
-unrestricted; queryables complete), and a `DeclareFinal` for a current interest: the answer
-zenoh-pico's aggregate interests expect. Publishers and queriers on the devices then send
-everything to the gateway, which forwards it upstream and to the entities it matches. Interests
-in tokens from the local face go upstream; from a device they are dropped.
+As built:
+
+- An interest is answered from the entity table. For an aggregate interest, the answer is one
+  entity of each kind asked for on the interest's own key (on `**` when unrestricted), under the
+  interest's ID, while any entity matches: zenoh-pico's aggregate interests accept only a
+  declaration on exactly their key. Otherwise, each matching entity is declared under an entity
+  ID the gateway gives it on all faces. The local face is answered through the session's own
+  declaration handling.
+- Interests are forwarded upstream one for one, without merging. An interest received while the
+  upstream is down is answered at once, and forwarded when it comes back.
+- What zenohd declares in answer to a forwarded future interest is kept as the upstream face's
+  entities while a forwarded future interest covers it, and declared to faces like any face's
+  entities. Answers to a current-only interest, such as a liveliness query, go straight to its
+  face and are not kept.
+- Once zenohd has answered a forwarded future interest (its `DeclareFinal` came), the gateway
+  knows zenohd's subscribers or queryables on the keys the interest includes. Publications and
+  queries on those keys go upstream only when one matches (§6.1, §6.2); on any other key they
+  always go.
+- When the upstream reconnects, the upstream face's entities are dropped (and undeclared to the
+  faces that heard of them), current interests waiting for zenohd get their `DeclareFinal`, and
+  every future interest is forwarded again, current too.
+- Interests zenohd sends are the session's, as they are for a client.
 
 ### 6.6 OAM
 
@@ -399,7 +414,8 @@ The local face goes through the same paths as any other face:
    reconnection. Done.
 2. Queries, with request ID remapping and final aggregation; queryables aggregated upstream,
    which is complete while any of the queryables it stands for is. Done.
-3. Interest forwarding and write-side filtering. Liveliness.
+3. Interest forwarding and write-side filtering, upstream filtering by zenohd's declarations,
+   liveliness, and interests forwarded again on reconnection. Done.
 4. Key-expression ID declaration on outgoing faces; route caching; counters.
 5. Optional: a multicast face per bus, for high-rate traffic between devices on one bus
    without crossing it twice.
