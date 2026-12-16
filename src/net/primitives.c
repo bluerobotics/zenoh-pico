@@ -551,6 +551,12 @@ z_result_t _z_query(const _z_session_rc_t *session, _z_optional_id_t querier_id,
     bool allow_local = _z_locality_allows_local(allowed_destination);
     bool allow_remote = _z_locality_allows_remote(allowed_destination);
     size_t remote_targets = allow_remote ? _z_transport_get_peers_count(&zn->_tp) : 0;
+#if Z_FEATURE_ROUTER == 1
+    if (zn->_mode == Z_WHATAMI_ROUTER) {
+        // The router answers every query it routes with one final, upstream or not.
+        remote_targets = allow_remote ? 1 : 0;
+    }
+#endif
 #if Z_FEATURE_LOCAL_QUERYABLE == 1
     size_t remaining_finals = (allow_local ? 1 : 0) + remote_targets;
 #else

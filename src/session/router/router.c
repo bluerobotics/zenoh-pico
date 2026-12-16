@@ -58,7 +58,8 @@ void _z_router_clear(_z_router_t *router) {
         _z_keyexpr_clear(&router->_keys[i]._key);
         router->_keys[i]._count = 0;
     }
-    memset(router->_subs, 0, sizeof(router->_subs));
+    memset(router->_entities, 0, sizeof(router->_entities));
+    memset(router->_requests, 0, sizeof(router->_requests));
     for (size_t i = _Z_ROUTER_FACE_FIRST_DOWN; i < Z_ROUTER_MAX_FACES; i++) {
         router->_faces[i]._used = false;
     }
@@ -96,13 +97,15 @@ void _z_router_peer_removed(_z_session_t *zn, _z_transport_peer_common_t *peer) 
         return;
     }
     _z_router_t *router = &zn->_router;
-    _z_router_up_op_t ops[Z_ROUTER_MAX_KEYS];
+    _z_router_up_op_t ops[Z_ROUTER_MAX_ENTITIES];
     size_t n_ops = 0;
+    bool removed = false;
     uint8_t i = peer->_face;
     _z_router_lock(router);
     _z_router_face_t *face = &router->_faces[i];
     if (face->_used && (face->_peer != NULL) && (&face->_peer->common == peer)) {
-        _z_router_sub_remove_face(router, i, ops, &n_ops);
+        _z_router_entity_remove_face(router, i, ops, &n_ops);
+        removed = true;
         face->_used = false;
         face->_down = NULL;
         face->_peer = NULL;
@@ -111,6 +114,9 @@ void _z_router_peer_removed(_z_session_t *zn, _z_transport_peer_common_t *peer) 
     }
     _z_router_unlock(router);
     _z_router_up_ops_send(zn, ops, n_ops);
+    if (removed) {
+        _z_router_requests_face_removed(zn, i);
+    }
 }
 
 void _z_router_upstream_reopened(_z_session_t *zn) {
@@ -122,12 +128,16 @@ void _z_router_upstream_reopened(_z_session_t *zn) {
         _z_router_key_t *key = &router->_keys[i];
         if ((key->_count > 0) && (_z_keyexpr_copy(&ops[n_ops]._key, &key->_key) == _Z_RES_OK)) {
             ops[n_ops]._declare = true;
+            ops[n_ops]._kind = key->_kind;
+            ops[n_ops]._complete = key->_complete > 0;
             ops[n_ops]._id = key->_up_id;
             n_ops++;
         }
     }
     _z_router_unlock(router);
     _z_router_up_ops_send(zn, ops, n_ops);
+    // The queries the old connection carried get no more responses.
+    _z_router_requests_face_removed(zn, _Z_ROUTER_FACE_UPSTREAM);
 }
 
 /*------------------ Sending ------------------*/
@@ -266,6 +276,7 @@ static _z_fut_fn_result_t _z_router_read_task_fn(void *arg, _z_executor_t *execu
         ._get_socket = _z_router_wait_iter_get_socket,
         ._set_ready = _z_router_wait_iter_set_ready,
     };
+    _z_router_requests_expire(zn);
     _z_socket_wait_iter_reset(&iter);
     if (!_z_socket_wait_iter_next(&iter)) {
         // No socket to wait on: no upstream, and no device connected.

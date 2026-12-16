@@ -147,6 +147,89 @@ static int publisher_main(const char *bus, const char *key) {
     return 0;
 }
 
+static void on_query(z_loaned_query_t *query, void *ctx) {
+    (void)ctx;
+    z_owned_bytes_t payload;
+    z_bytes_copy_from_str(&payload, "answer");
+    z_query_reply(query, z_query_keyexpr(query), z_move(payload), NULL);
+}
+
+// Answers queries on `key` until killed.
+static int queryable_main(const char *bus, const char *key) {
+    z_owned_session_t s;
+    if (open_node(&s, bus) < 0) {
+        fprintf(stderr, "[qbl %s] unable to open session\n", bus ? bus : "upstream");
+        return 1;
+    }
+    z_owned_closure_query_t callback;
+    z_closure(&callback, on_query, NULL, NULL);
+    z_owned_queryable_t qbl;
+    z_view_keyexpr_t ke;
+    z_view_keyexpr_from_str_unchecked(&ke, key);
+    if (z_declare_queryable(z_loan(s), &qbl, z_loan(ke), z_move(callback), NULL) < 0) {
+        fprintf(stderr, "[qbl %s] unable to declare queryable\n", bus ? bus : "upstream");
+        return 1;
+    }
+    for (;;) {
+        z_sleep_s(1);
+    }
+    return 0;
+}
+
+static volatile int replies = 0;
+static volatile int query_done = 0;
+
+static void on_reply(z_loaned_reply_t *reply, void *ctx) {
+    (void)ctx;
+    if (z_reply_is_ok(reply)) {
+        replies++;
+    }
+}
+
+static void on_query_done(void *ctx) {
+    (void)ctx;
+    query_done = 1;
+}
+
+// Exits 0 once a query on `key` gets a reply and its final.
+static int querier_main(const char *bus, const char *key) {
+    z_owned_session_t s;
+    if (open_node(&s, bus) < 0) {
+        fprintf(stderr, "[get %s] unable to open session\n", bus ? bus : "upstream");
+        return 1;
+    }
+    z_view_keyexpr_t ke;
+    z_view_keyexpr_from_str_unchecked(&ke, key);
+    int ret = 1;
+    for (int attempt = 0; (attempt < SUB_TIMEOUT_S / 4) && (ret != 0); attempt++) {
+        replies = 0;
+        query_done = 0;
+        z_owned_closure_reply_t callback;
+        z_closure(&callback, on_reply, on_query_done, NULL);
+        z_get_options_t opts;
+        z_get_options_default(&opts);
+        opts.timeout_ms = 3000;
+        if (z_get(z_loan(s), z_loan(ke), "", z_move(callback), &opts) < 0) {
+            fprintf(stderr, "[get %s] unable to query\n", bus ? bus : "upstream");
+            break;
+        }
+        for (int i = 0; (i < 40) && !query_done; i++) {
+            z_sleep_ms(100);
+        }
+        if (query_done && (replies > 0)) {
+            ret = 0;
+        } else {
+            z_sleep_ms(500);
+        }
+    }
+    if (ret != 0) {
+        fprintf(stderr, "[get %s] %d replies on %s, final %s\n", bus ? bus : "upstream", replies, key,
+                query_done ? "received" : "missing");
+    }
+    z_drop(z_move(s));
+    return ret;
+}
+
 /*------------------ Orchestration ------------------*/
 
 typedef int (*role_fn)(const char *bus, const char *key);
@@ -188,6 +271,19 @@ static int route_case(const char *name, const char *pub_bus, const char *sub_bus
     return (ret == 0) ? 0 : 1;
 }
 
+// A query from `get_bus` is answered by a queryable on `qbl_bus` (NULL for zenohd).
+static int query_case(const char *name, const char *qbl_bus, const char *get_bus, const char *key) {
+    printf("%s: ", name);
+    fflush(stdout);
+    pid_t qbl = spawn(queryable_main, qbl_bus, key, SUB_TIMEOUT_S + 15);
+    z_sleep_ms(1500);  // Let the queryable be declared
+    pid_t get = spawn(querier_main, get_bus, key, SUB_TIMEOUT_S + 15);
+    int ret = wait_for(get);
+    stop(qbl);
+    printf("%s\n", (ret == 0) ? "ok" : "FAILED");
+    return (ret == 0) ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) bus0 = argv[1];
     if (argc > 2) bus1 = argv[2];
@@ -206,6 +302,9 @@ int main(int argc, char **argv) {
     failures += route_case("upstream to device", NULL, bus0, "test/router/down");
     failures += route_case("device to device on one bus", bus0, bus0, "test/router/same");
     failures += route_case("device to device across buses", bus0, bus1, "test/router/across");
+    failures += query_case("device queries upstream", NULL, bus0, "test/router/q/up");
+    failures += query_case("upstream queries device", bus0, NULL, "test/router/q/down");
+    failures += query_case("device queries device across buses", bus1, bus0, "test/router/q/across");
 
     stop(gateway);
     printf("%d failure(s)\n", failures);
