@@ -56,10 +56,15 @@ void _z_router_clear(_z_router_t *router) {
     _z_router_lock(router);
     for (size_t i = 0; i < Z_ROUTER_MAX_KEYS; i++) {
         _z_keyexpr_clear(&router->_keys[i]._key);
+        router->_keys[i]._refs = 0;
         router->_keys[i]._count = 0;
     }
     memset(router->_entities, 0, sizeof(router->_entities));
     memset(router->_requests, 0, sizeof(router->_requests));
+    for (size_t i = 0; i < Z_ROUTER_MAX_INTERESTS; i++) {
+        _z_keyexpr_clear(&router->_interests[i]._key);
+    }
+    memset(router->_interests, 0, sizeof(router->_interests));
     for (size_t i = _Z_ROUTER_FACE_FIRST_DOWN; i < Z_ROUTER_MAX_FACES; i++) {
         router->_faces[i]._used = false;
     }
@@ -97,50 +102,62 @@ void _z_router_peer_removed(_z_session_t *zn, _z_transport_peer_common_t *peer) 
         return;
     }
     _z_router_t *router = &zn->_router;
-    _z_router_up_op_t ops[Z_ROUTER_MAX_ENTITIES];
-    size_t n_ops = 0;
+    _z_router_ops_t ops = _z_router_ops_null();
     bool removed = false;
     uint8_t i = peer->_face;
     _z_router_lock(router);
     _z_router_face_t *face = &router->_faces[i];
     if (face->_used && (face->_peer != NULL) && (&face->_peer->common == peer)) {
-        _z_router_entity_remove_face(router, i, ops, &n_ops);
-        removed = true;
+        _z_router_entity_remove_face(router, i, &ops);
         face->_used = false;
         face->_down = NULL;
         face->_peer = NULL;
         peer->_face = _Z_ROUTER_FACE_NONE;
+        removed = true;
         _Z_DEBUG("Router face %u removed", i);
     }
     _z_router_unlock(router);
-    _z_router_up_ops_send(zn, ops, n_ops);
+    _z_router_ops_send(zn, &ops);
     if (removed) {
+        _z_router_interests_face_removed(zn, i);
         _z_router_requests_face_removed(zn, i);
     }
 }
 
 void _z_router_upstream_reopened(_z_session_t *zn) {
     _z_router_t *router = &zn->_router;
-    _z_router_up_op_t ops[Z_ROUTER_MAX_KEYS];
-    size_t n_ops = 0;
+    _z_router_ops_t ops = _z_router_ops_null();
     _z_router_lock(router);
+    _z_router_target_t up = _z_router_target(router, _Z_ROUTER_FACE_UPSTREAM);
     for (size_t i = 0; i < Z_ROUTER_MAX_KEYS; i++) {
         _z_router_key_t *key = &router->_keys[i];
-        if ((key->_count > 0) && (_z_keyexpr_copy(&ops[n_ops]._key, &key->_key) == _Z_RES_OK)) {
-            ops[n_ops]._declare = true;
-            ops[n_ops]._kind = key->_kind;
-            ops[n_ops]._complete = key->_complete > 0;
-            ops[n_ops]._id = key->_up_id;
-            n_ops++;
+        if (key->_count > 0) {
+            _z_router_ops_push(&ops, up, _z_router_decl_tag(key->_kind), key->_up_id, key->_complete > 0,
+                               _z_optional_id_make_none(), &key->_key);
         }
     }
     _z_router_unlock(router);
-    _z_router_up_ops_send(zn, ops, n_ops);
+    _z_router_ops_send(zn, &ops);
+    _z_router_interests_upstream_reopened(zn);
     // The queries the old connection carried get no more responses.
     _z_router_requests_face_removed(zn, _Z_ROUTER_FACE_UPSTREAM);
 }
 
+_z_router_target_t _z_router_target(const _z_router_t *router, uint8_t face) {
+    return (_z_router_target_t){._face = face, ._gen = router->_faces[face]._gen};
+}
+
 /*------------------ Sending ------------------*/
+
+bool _z_router_upstream_is_open(_z_session_t *zn) {
+#if defined(Z_TEST_HOOKS)
+    if (_z_router_send_override != NULL) {
+        return zn->_tp._type == _Z_TRANSPORT_UNICAST_TYPE;
+    }
+#endif
+    return (zn->_tp._type == _Z_TRANSPORT_UNICAST_TYPE) &&
+           (zn->_tp._transport._unicast._common._state == _Z_TRANSPORT_STATE_OPEN);
+}
 
 z_result_t _z_router_send_upstream(_z_session_t *zn, const _z_network_message_t *msg, z_reliability_t reliability,
                                    z_congestion_control_t cong_ctrl) {

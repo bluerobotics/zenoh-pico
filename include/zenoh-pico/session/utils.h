@@ -43,6 +43,8 @@ z_result_t _z_handle_network_message(_z_transport_common_t *transport, _z_zenoh_
 // Hands a network message to the session's own handlers, bypassing the router. Takes the message.
 z_result_t _z_handle_network_message_local(_z_transport_common_t *transport, _z_zenoh_message_t *z_msg,
                                            _z_transport_peer_common_t *peer);
+// Hands a declaration from `peer` to the session's own handlers. Takes the declaration.
+z_result_t _z_handle_declare(_z_session_t *zn, _z_n_msg_declare_t *decl, _z_transport_peer_common_t *peer);
 
 #if Z_FEATURE_MULTI_THREAD == 1
 static inline z_result_t _z_session_mutex_lock(_z_session_t *zn) { return _z_mutex_lock(&zn->_mutex_inner); }

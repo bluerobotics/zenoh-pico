@@ -230,6 +230,111 @@ static int querier_main(const char *bus, const char *key) {
     return ret;
 }
 
+// Holds a liveliness token on `key`: for a while on a bus, then leaves by closing its session without
+// undeclaring it; forever on zenohd, until killed.
+static int token_main(const char *bus, const char *key) {
+    z_owned_session_t s;
+    if (open_node(&s, bus) < 0) {
+        fprintf(stderr, "[token %s] unable to open session\n", bus ? bus : "upstream");
+        return 1;
+    }
+    z_owned_liveliness_token_t token;
+    z_view_keyexpr_t ke;
+    z_view_keyexpr_from_str_unchecked(&ke, key);
+    if (z_liveliness_declare_token(z_loan(s), &token, z_loan(ke), NULL) < 0) {
+        fprintf(stderr, "[token %s] unable to declare token\n", bus ? bus : "upstream");
+        return 1;
+    }
+    if (bus == NULL) {
+        for (;;) {
+            z_sleep_s(1);
+        }
+    }
+    z_sleep_s(6);
+    z_drop(z_move(s));
+    return 0;
+}
+
+static volatile int token_puts = 0;
+static volatile int token_deletes = 0;
+
+static void on_token(z_loaned_sample_t *sample, void *ctx) {
+    (void)ctx;
+    if (z_sample_kind(sample) == Z_SAMPLE_KIND_PUT) {
+        token_puts++;
+    } else if (token_puts > 0) {
+        token_deletes++;
+    }
+}
+
+// Exits 0 once it has seen a token on `key` appear and then go.
+static int liveliness_sub_main(const char *bus, const char *key) {
+    z_owned_session_t s;
+    if (open_node(&s, bus) < 0) {
+        fprintf(stderr, "[livesub %s] unable to open session\n", bus ? bus : "upstream");
+        return 1;
+    }
+    z_owned_closure_sample_t callback;
+    z_closure(&callback, on_token, NULL, NULL);
+    z_owned_subscriber_t sub;
+    z_view_keyexpr_t ke;
+    z_view_keyexpr_from_str_unchecked(&ke, key);
+    if (z_liveliness_declare_subscriber(z_loan(s), &sub, z_loan(ke), z_move(callback), NULL) < 0) {
+        fprintf(stderr, "[livesub %s] unable to declare subscriber\n", bus ? bus : "upstream");
+        return 1;
+    }
+    for (int i = 0; (i < SUB_TIMEOUT_S * 10) && (token_deletes == 0); i++) {
+        z_sleep_ms(100);
+    }
+    int ret = (token_deletes > 0) ? 0 : 1;
+    if (ret != 0) {
+        fprintf(stderr, "[livesub %s] %d puts, %d deletes on %s\n", bus ? bus : "upstream", token_puts, token_deletes,
+                key);
+    }
+    z_drop(z_move(sub));
+    z_drop(z_move(s));
+    return ret;
+}
+
+// Exits 0 once a liveliness query on `key` finds a token and ends.
+static int liveliness_get_main(const char *bus, const char *key) {
+    z_owned_session_t s;
+    if (open_node(&s, bus) < 0) {
+        fprintf(stderr, "[liveget %s] unable to open session\n", bus ? bus : "upstream");
+        return 1;
+    }
+    z_view_keyexpr_t ke;
+    z_view_keyexpr_from_str_unchecked(&ke, key);
+    int ret = 1;
+    for (int attempt = 0; (attempt < SUB_TIMEOUT_S / 4) && (ret != 0); attempt++) {
+        replies = 0;
+        query_done = 0;
+        z_owned_closure_reply_t callback;
+        z_closure(&callback, on_reply, on_query_done, NULL);
+        z_liveliness_get_options_t opts;
+        z_liveliness_get_options_default(&opts);
+        opts.timeout_ms = 3000;
+        if (z_liveliness_get(z_loan(s), z_loan(ke), z_move(callback), &opts) < 0) {
+            fprintf(stderr, "[liveget %s] unable to query\n", bus ? bus : "upstream");
+            break;
+        }
+        for (int i = 0; (i < 40) && !query_done; i++) {
+            z_sleep_ms(100);
+        }
+        if (query_done && (replies > 0)) {
+            ret = 0;
+        } else {
+            z_sleep_ms(500);
+        }
+    }
+    if (ret != 0) {
+        fprintf(stderr, "[liveget %s] %d tokens on %s, end %s\n", bus ? bus : "upstream", replies, key,
+                query_done ? "received" : "missing");
+    }
+    z_drop(z_move(s));
+    return ret;
+}
+
 /*------------------ Orchestration ------------------*/
 
 typedef int (*role_fn)(const char *bus, const char *key);
@@ -284,6 +389,32 @@ static int query_case(const char *name, const char *qbl_bus, const char *get_bus
     return (ret == 0) ? 0 : 1;
 }
 
+// A liveliness subscriber on `sub_bus` sees a token from `token_bus` come, and go when its node leaves.
+static int liveliness_case(const char *name, const char *token_bus, const char *sub_bus, const char *key) {
+    printf("%s: ", name);
+    fflush(stdout);
+    pid_t sub = spawn(liveliness_sub_main, sub_bus, key, SUB_TIMEOUT_S + 15);
+    z_sleep_ms(1500);  // Let the subscriber be declared
+    pid_t token = spawn(token_main, token_bus, key, SUB_TIMEOUT_S + 15);
+    int ret = wait_for(sub);
+    stop(token);
+    printf("%s\n", (ret == 0) ? "ok" : "FAILED");
+    return (ret == 0) ? 0 : 1;
+}
+
+// A liveliness query from `get_bus` finds a token on `token_bus`.
+static int liveliness_get_case(const char *name, const char *token_bus, const char *get_bus, const char *key) {
+    printf("%s: ", name);
+    fflush(stdout);
+    pid_t token = spawn(token_main, token_bus, key, SUB_TIMEOUT_S + 15);
+    z_sleep_ms(1500);  // Let the token be declared
+    pid_t get = spawn(liveliness_get_main, get_bus, key, SUB_TIMEOUT_S + 15);
+    int ret = wait_for(get);
+    stop(token);
+    printf("%s\n", (ret == 0) ? "ok" : "FAILED");
+    return (ret == 0) ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) bus0 = argv[1];
     if (argc > 2) bus1 = argv[2];
@@ -305,6 +436,10 @@ int main(int argc, char **argv) {
     failures += query_case("device queries upstream", NULL, bus0, "test/router/q/up");
     failures += query_case("upstream queries device", bus0, NULL, "test/router/q/down");
     failures += query_case("device queries device across buses", bus1, bus0, "test/router/q/across");
+    failures += liveliness_case("device token seen upstream, until the device leaves", bus0, NULL, "test/router/l/up");
+    failures +=
+        liveliness_case("device token seen across buses, until the device leaves", bus0, bus1, "test/router/l/across");
+    failures += liveliness_get_case("device liveliness query finds an upstream token", NULL, bus1, "test/router/l/get");
 
     stop(gateway);
     printf("%d failure(s)\n", failures);

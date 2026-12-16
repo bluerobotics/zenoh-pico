@@ -47,6 +47,7 @@ typedef struct {
     bool has_interest;  // for a declare
     uint32_t interest_id;
     bool complete;  // for a queryable declaration
+    uint8_t flags;  // for an interest
     uint32_t rid;   // request id of a request, response or final
     char key[64];   // key of a publication, request, response or declaration
 } sent_t;
@@ -94,7 +95,16 @@ static z_result_t record_send(uint8_t face, const _z_network_message_t *msg) {
             copy_key(s->key, &decl->_decl._body._decl_queryable._keyexpr);
         } else if (decl->_decl._tag == _Z_UNDECL_QUERYABLE) {
             s->id = decl->_decl._body._undecl_queryable._id;
+        } else if (decl->_decl._tag == _Z_DECL_TOKEN) {
+            s->id = decl->_decl._body._decl_token._id;
+            copy_key(s->key, &decl->_decl._body._decl_token._keyexpr);
+        } else if (decl->_decl._tag == _Z_UNDECL_TOKEN) {
+            s->id = decl->_decl._body._undecl_token._id;
         }
+    } else if (msg->_tag == _Z_N_INTEREST) {
+        s->id = msg->_body._interest._interest._id;
+        s->flags = msg->_body._interest._interest.flags;
+        copy_key(s->key, &msg->_body._interest._interest._keyexpr);
     } else if (msg->_tag == _Z_N_REQUEST) {
         s->rid = (uint32_t)msg->_body._request._rid;
         copy_key(s->key, &msg->_body._request._key);
@@ -361,32 +371,194 @@ static void test_upstream_reopened_redeclares(void) {
     cleanup();
 }
 
-static void test_interest_answered(void) {
-    printf("test_interest_answered\n");
-    setup();
-
-    // A device's publisher asks for subscribers on its key: the router answers that there is one, so
-    // that the device sends it everything. The answer to an aggregate interest is on exactly its key.
-    _z_wireexpr_t expr = wireexpr("demo/a");
-    uint8_t flags = _Z_INTEREST_FLAG_SUBSCRIBERS | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT |
-                    _Z_INTEREST_FLAG_FUTURE | _Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_AGGREGATE;
+static void interest(_z_transport_peer_unicast_t *dev, uint32_t id, const char *key, uint8_t flags) {
     _z_network_message_t msg;
-    _z_n_msg_make_interest(&msg, _z_make_interest(&expr, 7, flags));
-    receive(&msg, &g_dev_a);
+    if (key != NULL) {
+        _z_wireexpr_t expr = wireexpr(key);
+        _z_n_msg_make_interest(&msg, _z_make_interest(&expr, id, flags | _Z_INTEREST_FLAG_RESTRICTED));
+    } else {
+        _z_n_msg_make_interest(&msg, _z_make_interest(NULL, id, flags));
+    }
+    receive(&msg, dev);
+}
 
+static void interest_final(_z_transport_peer_unicast_t *dev, uint32_t id) {
+    _z_network_message_t msg;
+    _z_n_msg_make_interest(&msg, _z_make_interest_final(id));
+    receive(&msg, dev);
+}
+
+// A declaration from the upstream, tagged with `interest_id` unless it is 0.
+static void upstream_decl(_z_declaration_t decl, uint32_t interest_id) {
+    _z_network_message_t msg;
+    _z_n_msg_make_declare(&msg, decl,
+                          (interest_id == 0) ? _z_optional_id_make_none() : _z_optional_id_make_some(interest_id));
+    receive(&msg, NULL);
+}
+
+static void upstream_sub(uint32_t id, const char *key, uint32_t interest_id) {
+    _z_wireexpr_t expr = wireexpr(key);
+    upstream_decl(_z_make_decl_subscriber(&expr, id), interest_id);
+}
+
+static void upstream_token(uint32_t id, const char *key, uint32_t interest_id) {
+    _z_wireexpr_t expr = wireexpr(key);
+    upstream_decl(_z_make_decl_token(&expr, id), interest_id);
+}
+
+static void declare_token(_z_transport_peer_unicast_t *dev, uint32_t id, const char *key) {
+    _z_wireexpr_t expr = wireexpr(key);
+    _z_network_message_t msg;
+    _z_n_msg_make_declare(&msg, _z_make_decl_token(&expr, id), _z_optional_id_make_none());
+    receive(&msg, dev);
+}
+
+#define PUB_INTEREST                                                                                                 \
+    (_Z_INTEREST_FLAG_SUBSCRIBERS | _Z_INTEREST_FLAG_CURRENT | _Z_INTEREST_FLAG_FUTURE | _Z_INTEREST_FLAG_KEYEXPRS | \
+     _Z_INTEREST_FLAG_AGGREGATE)
+
+static void test_interest_forwarded(void) {
+    printf("test_interest_forwarded\n");
+    setup();
+    declare_sub(&g_dev_b, 1, "demo/a");
+    clear_sent();
+    uint8_t face_a = face_of(&g_dev_a);
+
+    // A device's publisher asks for subscribers on its key: the router answers from its table, with one
+    // subscriber on exactly the interest's key for an aggregate interest, and asks the upstream.
+    interest(&g_dev_a, 7, "demo/a", PUB_INTEREST);
     assert(g_n_sent == 2);
-    assert(g_sent[0].face == face_of(&g_dev_a) && g_sent[0].decl == _Z_DECL_SUBSCRIBER);
-    assert(strcmp(g_sent[0].key, "demo/a") == 0 && g_sent[0].id == 7);
-    assert(g_sent[0].has_interest && g_sent[0].interest_id == 7);
-    assert(g_sent[1].face == face_of(&g_dev_a) && g_sent[1].decl == _Z_DECL_FINAL);
-    assert(g_sent[1].has_interest && g_sent[1].interest_id == 7);
+    assert(g_sent[0].face == face_a && g_sent[0].decl == _Z_DECL_SUBSCRIBER && g_sent[0].id == 7);
+    assert(strcmp(g_sent[0].key, "demo/a") == 0 && g_sent[0].has_interest && g_sent[0].interest_id == 7);
+    const sent_t *up = find_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_INTEREST);
+    assert(up != NULL && strcmp(up->key, "demo/a") == 0);
+    assert((up->flags & PUB_INTEREST) == PUB_INTEREST);
+    uint32_t up_id = up->id;
     clear_sent();
 
-    // Unrestricted, on every key; future only, with no interest id and no final.
-    _z_n_msg_make_interest(&msg, _z_make_interest(NULL, 8, _Z_INTEREST_FLAG_SUBSCRIBERS | _Z_INTEREST_FLAG_FUTURE));
-    receive(&msg, &g_dev_a);
-    assert(g_n_sent == 1);
-    assert(g_sent[0].decl == _Z_DECL_SUBSCRIBER && strcmp(g_sent[0].key, "**") == 0 && !g_sent[0].has_interest);
+    // Its final waits for the upstream's.
+    upstream_decl(_z_make_decl_final(), up_id);
+    assert(g_n_sent == 1 && g_sent[0].face == face_a && g_sent[0].decl == _Z_DECL_FINAL);
+    assert(g_sent[0].has_interest && g_sent[0].interest_id == 7);
+    clear_sent();
+
+    // The upstream knows of no subscriber on the key: publications stay off it.
+    publish(&g_dev_a, "demo/a");
+    assert(g_n_sent == 1 && count_sent(face_of(&g_dev_b), _Z_N_PUSH) == 1);
+    clear_sent();
+    // Losing the device's subscriber undeclares the interest's.
+    undeclare_sub(&g_dev_b, 1);
+    assert(count_sent(face_a, _Z_N_DECLARE) == 1);
+    assert(find_sent(face_a, _Z_N_DECLARE)->decl == _Z_UNDECL_SUBSCRIBER && find_sent(face_a, _Z_N_DECLARE)->id == 7);
+    clear_sent();
+    publish(&g_dev_a, "demo/a");
+    assert(g_n_sent == 0);
+
+    // A subscriber beyond the upstream: declared to the device, and publications go upstream again.
+    upstream_sub(100, "demo/a", 0);
+    assert(g_n_sent == 1 && g_sent[0].face == face_a && g_sent[0].decl == _Z_DECL_SUBSCRIBER && g_sent[0].id == 7);
+    assert(!g_sent[0].has_interest);
+    clear_sent();
+    publish(&g_dev_a, "demo/a");
+    assert(g_n_sent == 1 && count_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_PUSH) == 1);
+    clear_sent();
+    // On other keys, still to the upstream.
+    publish(&g_dev_a, "demo/other");
+    assert(g_n_sent == 1 && count_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_PUSH) == 1);
+    clear_sent();
+
+    // Closing the interest closes it upstream, and forgets the upstream's subscriber.
+    interest_final(&g_dev_a, 7);
+    assert(g_n_sent == 1 && g_sent[0].face == _Z_ROUTER_FACE_UPSTREAM && g_sent[0].tag == _Z_N_INTEREST);
+    assert(g_sent[0].id == up_id && g_sent[0].flags == 0);
+    clear_sent();
+    publish(&g_dev_a, "demo/a");
+    assert(g_n_sent == 1 && count_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_PUSH) == 1);
+
+    cleanup();
+}
+
+static void test_liveliness(void) {
+    printf("test_liveliness\n");
+    setup();
+    uint8_t face_b = face_of(&g_dev_b);
+
+    // Tokens are declared upstream once per key.
+    declare_token(&g_dev_a, 1, "live/a");
+    assert(g_n_sent == 1 && g_sent[0].face == _Z_ROUTER_FACE_UPSTREAM && g_sent[0].decl == _Z_DECL_TOKEN);
+    clear_sent();
+
+    // A liveliness subscriber hears of tokens as they come and go, each under an id of the router's.
+    uint8_t sub_flags = _Z_INTEREST_FLAG_TOKENS | _Z_INTEREST_FLAG_FUTURE | _Z_INTEREST_FLAG_KEYEXPRS;
+    interest(&g_dev_b, 3, "live/**", sub_flags);
+    assert(g_n_sent == 1 && count_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_INTEREST) == 1);
+    clear_sent();
+    declare_token(&g_dev_a, 2, "live/b");
+    assert(count_sent(face_b, _Z_N_DECLARE) == 1);
+    const sent_t *tok = find_sent(face_b, _Z_N_DECLARE);
+    assert(tok->decl == _Z_DECL_TOKEN && strcmp(tok->key, "live/b") == 0 && !tok->has_interest);
+    clear_sent();
+
+    // A liveliness query gets the tokens the router knows, then the upstream's, then the final.
+    uint8_t get_flags = _Z_INTEREST_FLAG_TOKENS | _Z_INTEREST_FLAG_CURRENT | _Z_INTEREST_FLAG_KEYEXPRS;
+    interest(&g_dev_b, 9, "live/**", get_flags);
+    assert(count_sent(face_b, _Z_N_DECLARE) == 2);
+    assert(count_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_INTEREST) == 1);
+    uint32_t up_id = find_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_INTEREST)->id;
+    for (size_t i = 0; i < g_n_sent; i++) {
+        if (g_sent[i].face == face_b) {
+            assert(g_sent[i].decl == _Z_DECL_TOKEN && g_sent[i].has_interest && g_sent[i].interest_id == 9);
+        }
+    }
+    clear_sent();
+    upstream_token(50, "live/z", up_id);
+    assert(g_n_sent == 1 && g_sent[0].face == face_b && g_sent[0].decl == _Z_DECL_TOKEN);
+    assert(strcmp(g_sent[0].key, "live/z") == 0 && g_sent[0].interest_id == 9);
+    clear_sent();
+    upstream_decl(_z_make_decl_final(), up_id);
+    assert(g_n_sent == 1 && g_sent[0].decl == _Z_DECL_FINAL && g_sent[0].interest_id == 9);
+    clear_sent();
+
+    // When the device leaves, the subscriber hears its tokens go, and the upstream loses them.
+    _z_router_peer_removed(&g_session, &g_dev_a.common);
+    size_t undecl_b = 0;
+    size_t undecl_up = 0;
+    for (size_t i = 0; i < g_n_sent; i++) {
+        if (g_sent[i].decl == _Z_UNDECL_TOKEN) {
+            undecl_b += (g_sent[i].face == face_b) ? 1 : 0;
+            undecl_up += (g_sent[i].face == _Z_ROUTER_FACE_UPSTREAM) ? 1 : 0;
+        }
+    }
+    assert(undecl_b == 2 && undecl_up == 2);
+
+    cleanup();
+}
+
+static void test_interest_upstream_reopened(void) {
+    printf("test_interest_upstream_reopened\n");
+    setup();
+    uint8_t face_a = face_of(&g_dev_a);
+    interest(&g_dev_a, 7, "demo/a", PUB_INTEREST);
+    uint32_t up_id = find_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_INTEREST)->id;
+    upstream_sub(100, "demo/a", up_id);
+    upstream_decl(_z_make_decl_final(), up_id);
+    clear_sent();
+
+    // The upstream's subscriber is forgotten, and the interest is sent again, current too.
+    _z_router_upstream_reopened(&g_session);
+    assert(count_sent(face_a, _Z_N_DECLARE) == 1 && find_sent(face_a, _Z_N_DECLARE)->decl == _Z_UNDECL_SUBSCRIBER);
+    const sent_t *up = find_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_INTEREST);
+    assert(up != NULL && up->id == up_id && (up->flags & _Z_INTEREST_FLAG_CURRENT) != 0);
+    clear_sent();
+    // Until the upstream answers again, publications go to it.
+    publish(&g_dev_a, "demo/a");
+    assert(count_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_PUSH) == 1);
+
+    // A removed device's interests are closed upstream.
+    clear_sent();
+    _z_router_peer_removed(&g_session, &g_dev_a.common);
+    up = find_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_INTEREST);
+    assert(up != NULL && up->id == up_id && up->flags == 0);
 
     cleanup();
 }
@@ -679,7 +851,9 @@ int main(void) {
     test_publications_follow_subscribers();
     test_removed_face_undeclares();
     test_upstream_reopened_redeclares();
-    test_interest_answered();
+    test_interest_forwarded();
+    test_liveliness();
+    test_interest_upstream_reopened();
     test_local_face();
     test_queryables_aggregate_upstream();
     test_query_routed();

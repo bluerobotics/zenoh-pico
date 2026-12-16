@@ -27,8 +27,6 @@
 #include "zenoh-pico/session/utils.h"
 #include "zenoh-pico/utils/logging.h"
 
-#define _Z_ROUTER_BIT(face) (((_z_router_face_mask_t)1) << (face))
-
 // A final to send once the router mutex is released.
 typedef struct {
     _z_router_target_t _target;
@@ -126,6 +124,7 @@ void _z_router_requests_expire(_z_session_t *zn) {
     for (size_t i = 0; i < n_finals; i++) {
         _z_router_send_final(zn, finals[i]._target, finals[i]._rid);
     }
+    _z_router_interests_expire(zn);
 }
 
 // The faces a query goes to: those with a matching queryable, by the query's target, and the upstream,
@@ -139,7 +138,11 @@ static _z_router_face_mask_t _z_router_request_route(const _z_router_t *router, 
     _z_router_face_mask_t excluded = _Z_ROUTER_BIT(src);
     all &= ~excluded;
     complete &= ~excluded;
-    _z_router_face_mask_t up = (src != _Z_ROUTER_FACE_UPSTREAM) ? _Z_ROUTER_BIT(_Z_ROUTER_FACE_UPSTREAM) : 0;
+    // The upstream too, unless the router knows its queryables there.
+    _z_router_face_mask_t up =
+        ((src != _Z_ROUTER_FACE_UPSTREAM) && !_z_router_upstream_knows(router, _Z_ROUTER_KIND_QUERYABLE, key))
+            ? _Z_ROUTER_BIT(_Z_ROUTER_FACE_UPSTREAM)
+            : 0;
     switch (target) {
         case Z_QUERY_TARGET_ALL:
             return all | up;

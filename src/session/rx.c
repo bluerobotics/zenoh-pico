@@ -85,7 +85,7 @@ static z_result_t _z_handle_declare_inner(_z_session_t *zn, _z_n_msg_declare_t *
     return _Z_RES_OK;
 }
 
-static z_result_t _z_handle_declare(_z_session_t *zn, _z_n_msg_declare_t *decl, _z_transport_peer_common_t *peer) {
+z_result_t _z_handle_declare(_z_session_t *zn, _z_n_msg_declare_t *decl, _z_transport_peer_common_t *peer) {
     z_result_t ret = _z_handle_declare_inner(zn, decl, peer);
     _z_n_msg_declare_clear(decl);
     return ret;

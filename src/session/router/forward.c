@@ -14,13 +14,9 @@
 
 // Routing network messages between faces.
 //
-// Publications are routed by subscribers, and queries by queryables (query.c). What is not routed yet:
-//  - From the local face, tokens and their interests go upstream, as a client's would; from the upstream
-//    they go to the local face.
-//  - From a device, tokens and their interests are dropped.
-//  - Interests in subscribers and queryables are answered with one entity on the interest's whole key (on
-//    `**` when unrestricted), as for an aggregate interest: a device publishes and queries everything
-//    through the router, which forwards it upstream and to the entities it matches.
+// Publications are routed by subscribers, queries by queryables (query.c), and declarations by
+// interests (interest.c). The upstream gets every publication and query on a key whose subscribers or
+// queryables beyond it the router does not know.
 
 #include "zenoh-pico/session/router.h"
 
@@ -66,9 +62,8 @@ static bool _z_router_route_push(_z_session_t *zn, uint8_t src, const _z_network
     _z_router_lock(router);
     _z_router_face_mask_t mask;
     _z_router_entity_match(router, _Z_ROUTER_KIND_SUBSCRIBER, &key, &mask, NULL);
-    if (src != _Z_ROUTER_FACE_UPSTREAM) {
-        // The upstream sends to the subscribers beyond it; phase 1 does not know them.
-        mask |= ((_z_router_face_mask_t)1) << _Z_ROUTER_FACE_UPSTREAM;
+    if ((src != _Z_ROUTER_FACE_UPSTREAM) && !_z_router_upstream_knows(router, _Z_ROUTER_KIND_SUBSCRIBER, &key)) {
+        mask |= _Z_ROUTER_BIT(_Z_ROUTER_FACE_UPSTREAM);
     }
     mask &= ~(((_z_router_face_mask_t)1) << src);
     for (uint8_t i = _Z_ROUTER_FACE_UPSTREAM; i < Z_ROUTER_MAX_FACES; i++) {
@@ -95,7 +90,7 @@ static bool _z_router_route_push(_z_session_t *zn, uint8_t src, const _z_network
     return (mask & ((_z_router_face_mask_t)1 << _Z_ROUTER_FACE_LOCAL)) != 0;
 }
 
-/*------------------ Subscribers and queryables ------------------*/
+/*------------------ Entities ------------------*/
 
 static bool _z_router_is_entity_decl(const _z_declaration_t *decl) {
     switch (decl->_tag) {
@@ -103,6 +98,8 @@ static bool _z_router_is_entity_decl(const _z_declaration_t *decl) {
         case _Z_UNDECL_SUBSCRIBER:
         case _Z_DECL_QUERYABLE:
         case _Z_UNDECL_QUERYABLE:
+        case _Z_DECL_TOKEN:
+        case _Z_UNDECL_TOKEN:
             return true;
         default:
             return false;
@@ -112,101 +109,57 @@ static bool _z_router_is_entity_decl(const _z_declaration_t *decl) {
 static z_result_t _z_router_declare_entity(_z_session_t *zn, uint8_t src, const _z_declaration_t *decl,
                                            _z_transport_peer_common_t *peer) {
     _z_router_t *router = &zn->_router;
-    _z_router_up_op_t ops[_Z_ROUTER_OPS_PER_DECL];
-    size_t n_ops = 0;
+    _z_router_ops_t ops = _z_router_ops_null();
     z_result_t ret = _Z_RES_OK;
+    uint8_t kind = _Z_ROUTER_KIND_SUBSCRIBER;
+    const _z_wireexpr_t *wireexpr = NULL;
+    uint32_t id = 0;
+    bool complete = false;
     switch (decl->_tag) {
         case _Z_DECL_SUBSCRIBER:
-        case _Z_DECL_QUERYABLE: {
-            bool qbl = (decl->_tag == _Z_DECL_QUERYABLE);
-            const _z_wireexpr_t *wireexpr =
-                qbl ? &decl->_body._decl_queryable._keyexpr : &decl->_body._decl_subscriber._keyexpr;
-            uint32_t id = qbl ? decl->_body._decl_queryable._id : decl->_body._decl_subscriber._id;
-            bool complete = qbl && decl->_body._decl_queryable._ext_queryable_info._complete;
-            _z_keyexpr_t key;
-            _Z_RETURN_IF_ERR(
-                _z_get_keyexpr_from_wireexpr(zn, &key, wireexpr, (src == _Z_ROUTER_FACE_LOCAL) ? NULL : peer, true));
-            _z_router_lock(router);
-            ret = _z_router_entity_declare(router, qbl ? _Z_ROUTER_KIND_QUERYABLE : _Z_ROUTER_KIND_SUBSCRIBER, src, id,
-                                           &key, complete, ops, &n_ops);
-            _z_router_unlock(router);
-            _z_keyexpr_clear(&key);
-        } break;
+            wireexpr = &decl->_body._decl_subscriber._keyexpr;
+            id = decl->_body._decl_subscriber._id;
+            break;
+        case _Z_DECL_QUERYABLE:
+            kind = _Z_ROUTER_KIND_QUERYABLE;
+            wireexpr = &decl->_body._decl_queryable._keyexpr;
+            id = decl->_body._decl_queryable._id;
+            complete = decl->_body._decl_queryable._ext_queryable_info._complete;
+            break;
+        case _Z_DECL_TOKEN:
+            kind = _Z_ROUTER_KIND_TOKEN;
+            wireexpr = &decl->_body._decl_token._keyexpr;
+            id = decl->_body._decl_token._id;
+            break;
         case _Z_UNDECL_SUBSCRIBER:
-            _z_router_lock(router);
-            _z_router_entity_undeclare(router, _Z_ROUTER_KIND_SUBSCRIBER, src, decl->_body._undecl_subscriber._id, ops,
-                                       &n_ops);
-            _z_router_unlock(router);
+            id = decl->_body._undecl_subscriber._id;
             break;
         case _Z_UNDECL_QUERYABLE:
-            _z_router_lock(router);
-            _z_router_entity_undeclare(router, _Z_ROUTER_KIND_QUERYABLE, src, decl->_body._undecl_queryable._id, ops,
-                                       &n_ops);
-            _z_router_unlock(router);
+            kind = _Z_ROUTER_KIND_QUERYABLE;
+            id = decl->_body._undecl_queryable._id;
+            break;
+        case _Z_UNDECL_TOKEN:
+            kind = _Z_ROUTER_KIND_TOKEN;
+            id = decl->_body._undecl_token._id;
             break;
         default:
-            break;
+            return _Z_RES_OK;
     }
-    _z_router_up_ops_send(zn, ops, n_ops);
-    return ret;
-}
-
-/*------------------ Interests ------------------*/
-
-// Hands a declaration the router makes to face `target`.
-static void _z_router_send_decl(_z_session_t *zn, _z_router_target_t target, _z_network_message_t *n_msg) {
-    if (target._face == _Z_ROUTER_FACE_LOCAL) {
-        _z_n_msg_declare_t *decl = &n_msg->_body._declare;
-        _z_transport_peer_common_t *local = &zn->_router._local_peer;
-        if (decl->_decl._tag == _Z_DECL_FINAL) {
-            (void)_z_interest_process_declare_final(zn, decl->_interest_id.value, local);
-        } else {
-            (void)_z_interest_process_declares(zn, decl, local);
-        }
-    } else {
-        (void)_z_router_send_face(zn, target, n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK);
-    }
-    _z_n_msg_clear(n_msg);
-}
-
-static void _z_router_answer_interest(_z_session_t *zn, uint8_t src, const _z_interest_t *interest,
-                                      _z_transport_peer_common_t *peer) {
-    _z_router_t *router = &zn->_router;
-    _z_router_lock(router);
-    _z_router_target_t target = {._face = src, ._gen = router->_faces[src]._gen};
-    _z_router_unlock(router);
-
-    bool current = (interest->flags & _Z_INTEREST_FLAG_CURRENT) != 0;
-    _z_optional_id_t interest_id = current ? _z_optional_id_make_some(interest->_id) : _z_optional_id_make_none();
-    _z_network_message_t n_msg;
-    if ((interest->flags & (_Z_INTEREST_FLAG_SUBSCRIBERS | _Z_INTEREST_FLAG_QUERYABLES)) != 0) {
-        // An aggregate interest takes a declaration on exactly its key; one per interest, under the
-        // interest's id, so that each of a face's interests has its own.
-        _z_keyexpr_t key = _z_keyexpr_null();
-        bool restricted = (interest->flags & _Z_INTEREST_FLAG_RESTRICTED) != 0;
-        if (restricted && (_z_get_keyexpr_from_wireexpr(zn, &key, &interest->_keyexpr, peer, true) != _Z_RES_OK)) {
-            _Z_DEBUG("Router ignoring an interest on an unknown key expression from face %u", src);
-            return;
-        }
-        _z_wireexpr_t wireexpr = _z_wireexpr_null();
-        wireexpr._suffix = restricted ? _z_string_alias(key._keyexpr) : _z_string_alias_str("**");
-        if ((interest->flags & _Z_INTEREST_FLAG_SUBSCRIBERS) != 0) {
-            _z_n_msg_make_declare(&n_msg, _z_make_decl_subscriber(&wireexpr, interest->_id), interest_id);
-            _z_router_send_decl(zn, target, &n_msg);
-        }
-        if ((interest->flags & _Z_INTEREST_FLAG_QUERYABLES) != 0) {
-            // Complete, so that queriers targeting complete queryables send too.
-            _z_n_msg_make_declare(&n_msg,
-                                  _z_make_decl_queryable(&wireexpr, interest->_id, true, _Z_QUERYABLE_DISTANCE_DEFAULT),
-                                  interest_id);
-            _z_router_send_decl(zn, target, &n_msg);
-        }
+    if (wireexpr != NULL) {
+        _z_keyexpr_t key;
+        _Z_RETURN_IF_ERR(
+            _z_get_keyexpr_from_wireexpr(zn, &key, wireexpr, (src == _Z_ROUTER_FACE_LOCAL) ? NULL : peer, true));
+        _z_router_lock(router);
+        ret = _z_router_entity_declare(router, kind, src, id, &key, complete, &ops);
+        _z_router_unlock(router);
         _z_keyexpr_clear(&key);
+    } else {
+        _z_router_lock(router);
+        _z_router_entity_undeclare(router, kind, src, id, &ops);
+        _z_router_unlock(router);
     }
-    if (current) {
-        _z_n_msg_make_declare(&n_msg, _z_make_decl_final(), interest_id);
-        _z_router_send_decl(zn, target, &n_msg);
-    }
+    _z_router_ops_send(zn, &ops);
+    return ret;
 }
 
 /*------------------ From the transports ------------------*/
@@ -228,6 +181,15 @@ static z_result_t _z_router_from_upstream(_z_session_t *zn, _z_transport_common_
             (void)_z_router_route_response_final(zn, _Z_ROUTER_FACE_UPSTREAM, msg);
             _z_n_msg_clear(msg);
             return _Z_RES_OK;
+        case _Z_N_DECLARE: {
+            uint8_t tag = msg->_body._declare._decl._tag;
+            if ((tag != _Z_DECL_KEXPR) && (tag != _Z_UNDECL_KEXPR)) {
+                // Answers to the interests the router forwarded. Key expressions stay in the upstream
+                // peer's own table, below.
+                _z_router_upstream_declare(zn, msg, peer);
+                return _Z_RES_OK;
+            }
+        } break;
         default:
             break;
     }
@@ -270,12 +232,9 @@ static z_result_t _z_router_from_device(_z_session_t *zn, uint8_t src, _z_transp
             (void)_z_router_route_response_final(zn, src, msg);
             break;
 
-        case _Z_N_INTEREST: {
-            const _z_interest_t *interest = &msg->_body._interest._interest;
-            if ((interest->flags & _Z_INTEREST_NOT_FINAL_MASK) != 0) {
-                _z_router_answer_interest(zn, src, interest, peer);
-            }
-        } break;
+        case _Z_N_INTEREST:
+            _z_router_interest_receive(zn, src, &msg->_body._interest._interest, peer);
+            break;
 
         default:
             _Z_DEBUG("Router dropping network message %d from face %u", msg->_tag, src);
@@ -323,15 +282,9 @@ z_result_t _z_router_send_from_local(_z_session_t *zn, const _z_network_message_
         case _Z_N_RESPONSE_FINAL:
             return _z_router_route_response_final(zn, _Z_ROUTER_FACE_LOCAL, msg);
 
-        case _Z_N_INTEREST: {
-            // Publishers and queriers ask for subscribers and queryables, which the router answers itself.
-            const _z_interest_t *interest = &msg->_body._interest._interest;
-            if (((interest->flags & _Z_INTEREST_NOT_FINAL_MASK) != 0) &&
-                ((interest->flags & (_Z_INTEREST_FLAG_SUBSCRIBERS | _Z_INTEREST_FLAG_QUERYABLES)) != 0)) {
-                _z_router_answer_interest(zn, _Z_ROUTER_FACE_LOCAL, interest, NULL);
-                return _Z_RES_OK;
-            }
-        } break;
+        case _Z_N_INTEREST:
+            _z_router_interest_receive(zn, _Z_ROUTER_FACE_LOCAL, &msg->_body._interest._interest, NULL);
+            return _Z_RES_OK;
 
         default:
             break;
