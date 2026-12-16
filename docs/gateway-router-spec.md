@@ -120,6 +120,10 @@ declared one matching **exactly** that key expression, with a count per face.
 - Route lookups intersect the message's key expression with every entry. Implementations
   MAY cache the result per (source face, key expression) and MUST drop the cache whenever
   the table changes. zenoh-pico's queryable LRU cache is a model for this.
+- As built, `Z_ROUTER_ROUTE_CACHE` routes are cached per (kind, key expression), with whether
+  zenohd's entities on the key are known; the source face is removed after the lookup. Every
+  change to the entity or interest tables makes cached routes stale. Least recently used routes
+  make room.
 
 ### 4.3 Sizes
 
@@ -133,6 +137,8 @@ All of these are compile-time constants with `#ifndef` defaults:
 | `Z_ROUTER_MAX_KEYS` | Distinct (kind, key expression) pairs | 64 |
 | `Z_ROUTER_MAX_PENDING_REQUESTS` | Forwarded queries in flight | 16 |
 | `Z_ROUTER_MAX_INTERESTS` | Interests of all faces: future ones, and current ones waiting for zenohd | 32 |
+| `Z_ROUTER_MAX_WIRE_KEYS` | Keys the gateway may declare an ID for to devices; 0 sends whole keys | 32 |
+| `Z_ROUTER_ROUTE_CACHE` | Cached routes; 0 disables the cache | 16 |
 | `Z_ROUTER_REQUEST_TIMEOUT_MS` | Longest a forwarded query waits for its finals, and the wait for one with no timeout | 10000 |
 
 When a table is full:
@@ -178,6 +184,16 @@ faces ask for.
   a full key expression in every `Push` costs bytes in every frame.
 - Key-expression IDs are local to each face. The gateway MUST NOT pass a neighbour's ID to
   another face.
+
+As built, the gateway declares IDs to device faces only: the upstream link is Ethernet, and the
+session's own IDs are already declared there. A table of `Z_ROUTER_MAX_WIRE_KEYS` keys remembers
+the keys forwarded to devices; from a key's second forward, each device it goes to is declared an
+ID for it before its first use, and publications, queries and replies to that device carry the ID.
+The ID is declared and used while the device's transport peer mutex is held, so no other sender
+can use it on that device first. When the table is full, the least recently used key makes room,
+and the devices that had its ID are sent `U_KEYEXPR` once the mutex is released; any message using
+the ID was sent before. IDs are not reused while in use, so a late message never resolves to
+another key. A device that takes a freed face is declared IDs anew.
 
 ## 6. Forwarding
 
@@ -301,6 +317,8 @@ As built:
   - `DROP` messages are dropped for that face.
   - `BLOCK` messages wait for room up to `Z_CAN_TX_TIMEOUT_MS` on CAN faces, then are dropped
     for that face and counted.
+  - As built, the message's congestion control is passed to the destination transport, which
+    does this; each failed send is counted (§9).
   - Other destinations are not affected.
 - **Reliability**: passed through. CAN faces are best effort, as on any unreliable link. A
   reliable message from upstream can be lost on a bus.
@@ -329,6 +347,13 @@ The gateway SHOULD expose, through its admin space or a logging hook:
 - the routing table;
 - counters: messages forwarded per face and direction, messages dropped by congestion,
   declarations dropped for lack of room, queries timed out.
+
+As built, with `Z_FEATURE_ADMIN_SPACE`, `@/<zid>/pico/router` answers with a JSON object: the
+devices, entities, interests, pending queries and key-expression IDs in use, and counters of
+publications forwarded, publications kept from the upstream, queries forwarded, queries answered
+at once, failed sends, entities and interests dropped for lack of room, and key-expression IDs
+declared. The counters are totals for the gateway, not per face, and wrap at 2^32. The faces and
+the routing table themselves are not exposed yet.
 
 ## 10. Configuration
 
@@ -416,7 +441,8 @@ The local face goes through the same paths as any other face:
    which is complete while any of the queryables it stands for is. Done.
 3. Interest forwarding and write-side filtering, upstream filtering by zenohd's declarations,
    liveliness, and interests forwarded again on reconnection. Done.
-4. Key-expression ID declaration on outgoing faces; route caching; counters.
+4. Key-expression ID declaration on device faces; route caching; counters in the admin space.
+   Done.
 5. Optional: a multicast face per bus, for high-rate traffic between devices on one bus
    without crossing it twice.
 6. Zephyr: the build option, waiting on CAN sockets that have no file descriptor, a gateway
