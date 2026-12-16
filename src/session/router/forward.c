@@ -61,11 +61,14 @@ static bool _z_router_route_push(_z_session_t *zn, uint8_t src, const _z_network
     size_t n_targets = 0;
     _z_router_lock(router);
     _z_router_face_mask_t mask;
-    _z_router_entity_match(router, _Z_ROUTER_KIND_SUBSCRIBER, &key, &mask, NULL);
-    if ((src != _Z_ROUTER_FACE_UPSTREAM) && !_z_router_upstream_knows(router, _Z_ROUTER_KIND_SUBSCRIBER, &key)) {
+    bool knows;
+    _z_router_route_lookup(router, _Z_ROUTER_KIND_SUBSCRIBER, &key, &mask, NULL, &knows);
+    if ((src != _Z_ROUTER_FACE_UPSTREAM) && !knows) {
         mask |= _Z_ROUTER_BIT(_Z_ROUTER_FACE_UPSTREAM);
+    } else if ((src != _Z_ROUTER_FACE_UPSTREAM) && ((mask & _Z_ROUTER_BIT(_Z_ROUTER_FACE_UPSTREAM)) == 0)) {
+        router->_stats._pushes_kept_upstream++;
     }
-    mask &= ~(((_z_router_face_mask_t)1) << src);
+    mask &= ~_Z_ROUTER_BIT(src);
     for (uint8_t i = _Z_ROUTER_FACE_UPSTREAM; i < Z_ROUTER_MAX_FACES; i++) {
         if ((mask & (((_z_router_face_mask_t)1) << i)) != 0) {
             targets[n_targets++] = (_z_router_target_t){._face = i, ._gen = router->_faces[i]._gen};
@@ -73,7 +76,8 @@ static bool _z_router_route_push(_z_session_t *zn, uint8_t src, const _z_network
     }
     _z_router_unlock(router);
 
-    // Other faces do not know the source's key expression ids: send the whole key.
+    // Other faces do not know the source's key expression ids: send the whole key, or the router's id
+    // for it on a device.
     _z_network_message_t out = *msg;
     out._body._push._key = _z_keyexpr_alias_to_wire(&key);
     z_reliability_t reliability = msg->_reliability;
@@ -81,13 +85,18 @@ static bool _z_router_route_push(_z_session_t *zn, uint8_t src, const _z_network
     for (size_t i = 0; i < n_targets; i++) {
         // The upstream knows the key expressions the local face declared.
         bool as_is = (targets[i]._face == _Z_ROUTER_FACE_UPSTREAM) && (src == _Z_ROUTER_FACE_LOCAL);
-        z_result_t ret = _z_router_send_face(zn, targets[i], as_is ? msg : &out, reliability, cong_ctrl);
+        z_result_t ret =
+            as_is ? _z_router_send_face(zn, targets[i], msg, reliability, cong_ctrl)
+                  : _z_router_send_face_key(zn, targets[i], &out, &out._body._push._key, &key, reliability, cong_ctrl);
         if (ret != _Z_RES_OK) {
             _Z_DEBUG("Router failed to forward a publication to face %u: %d", targets[i]._face, ret);
         }
     }
     _z_keyexpr_clear(&key);
-    return (mask & ((_z_router_face_mask_t)1 << _Z_ROUTER_FACE_LOCAL)) != 0;
+    _z_router_lock(router);
+    router->_stats._pushes_forwarded += (uint32_t)n_targets;
+    _z_router_unlock(router);
+    return (mask & _Z_ROUTER_BIT(_Z_ROUTER_FACE_LOCAL)) != 0;
 }
 
 /*------------------ Entities ------------------*/

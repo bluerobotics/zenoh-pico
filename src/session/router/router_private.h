@@ -89,7 +89,21 @@ z_result_t _z_router_send_face(_z_session_t *zn, _z_router_target_t target, cons
                                z_reliability_t reliability, z_congestion_control_t cong_ctrl);
 z_result_t _z_router_send_upstream(_z_session_t *zn, const _z_network_message_t *msg, z_reliability_t reliability,
                                    z_congestion_control_t cong_ctrl);
+// Like _z_router_send_face. For a device, `wire` may point at the message's key, and `key` give it whole:
+// a key forwarded repeatedly is then sent with an id the router declares to the device first. The
+// message is changed while it is sent, and restored.
+z_result_t _z_router_send_face_key(_z_session_t *zn, _z_router_target_t target, _z_network_message_t *msg,
+                                   _z_wireexpr_t *wire, const _z_keyexpr_t *key, z_reliability_t reliability,
+                                   z_congestion_control_t cong_ctrl);
 bool _z_router_upstream_is_open(_z_session_t *zn);
+
+// The tables changed: cached routes are stale. The router mutex must be held.
+static inline void _z_router_changed(_z_router_t *router) { router->_version++; }
+// The faces with an entity of `kind` matching `key`, those with a complete one including it (see
+// _z_router_entity_match), and whether the upstream's are known, from the route cache when it can.
+// The router mutex must be held.
+void _z_router_route_lookup(_z_router_t *router, uint8_t kind, const _z_keyexpr_t *key, _z_router_face_mask_t *all,
+                            _z_router_face_mask_t *complete, bool *knows);
 _z_router_target_t _z_router_target(const _z_router_t *router, uint8_t face);
 
 // Entity table (table.c). The router mutex must be held; each adds what it requires sending, upstream

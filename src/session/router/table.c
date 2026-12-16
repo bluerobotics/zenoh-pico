@@ -152,6 +152,7 @@ bool _z_router_interest_matches(const _z_router_interest_t *intr, const _z_keyex
 }
 
 void _z_router_entity_notify(_z_router_t *router, const _z_router_entity_t *ent, bool declared, _z_router_ops_t *ops) {
+    _z_router_changed(router);
     const _z_keyexpr_t *key = &router->_keys[ent->_key]._key;
     uint8_t flag = _z_router_kind_flag(ent->_kind);
     _z_router_face_mask_t told = 0;
@@ -264,6 +265,7 @@ z_result_t _z_router_entity_declare(_z_router_t *router, uint8_t kind, uint8_t f
     }
     if ((ent == NULL) || ((key_idx == Z_ROUTER_MAX_KEYS) && (free_key == Z_ROUTER_MAX_KEYS))) {
         _Z_WARN("Router entity table full, dropping an entity of face %u", face);
+        router->_stats._entities_dropped++;
         _Z_ERROR_RETURN(_Z_ERR_SYSTEM_OUT_OF_MEMORY);
     }
 
@@ -364,6 +366,61 @@ void _z_router_entity_match(const _z_router_t *router, uint8_t kind, const _z_ke
             *complete |= bit;
         }
     }
+}
+
+/*------------------ Route cache ------------------*/
+
+void _z_router_route_lookup(_z_router_t *router, uint8_t kind, const _z_keyexpr_t *key, _z_router_face_mask_t *all,
+                            _z_router_face_mask_t *complete, bool *knows) {
+#if Z_ROUTER_ROUTE_CACHE > 0
+    router->_tick++;
+    // The slot a new route takes: a free or stale one, else the least recently used.
+    _z_router_route_t *slot = NULL;
+    bool slot_fresh = false;
+    for (size_t i = 0; i < Z_ROUTER_ROUTE_CACHE; i++) {
+        _z_router_route_t *route = &router->_routes[i];
+        bool fresh = route->_used && (route->_version == router->_version);
+        if (fresh && (route->_kind == kind) && _z_keyexpr_equals(&route->_key, key)) {
+            route->_last = router->_tick;
+            *all = route->_all;
+            if (complete != NULL) {
+                *complete = route->_complete;
+            }
+            *knows = route->_knows;
+            return;
+        }
+        if (!fresh) {
+            if ((slot == NULL) || slot_fresh) {
+                slot = route;
+                slot_fresh = false;
+            }
+        } else if ((slot == NULL) || (slot_fresh && (route->_last < slot->_last))) {
+            slot = route;
+            slot_fresh = true;
+        }
+    }
+#endif
+    _z_router_face_mask_t complete_mask;
+    _z_router_entity_match(router, kind, key, all, &complete_mask);
+    if (complete != NULL) {
+        *complete = complete_mask;
+    }
+    *knows = _z_router_upstream_knows(router, kind, key);
+#if Z_ROUTER_ROUTE_CACHE > 0
+    if (slot != NULL) {
+        _z_keyexpr_clear(&slot->_key);
+        slot->_used = false;
+        if (_z_keyexpr_copy(&slot->_key, key) == _Z_RES_OK) {
+            slot->_all = *all;
+            slot->_complete = complete_mask;
+            slot->_version = router->_version;
+            slot->_last = router->_tick;
+            slot->_kind = kind;
+            slot->_knows = *knows;
+            slot->_used = true;
+        }
+    }
+#endif
 }
 
 #endif  // Z_FEATURE_ROUTER == 1

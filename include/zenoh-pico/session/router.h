@@ -68,6 +68,16 @@ extern "C" {
 #define Z_ROUTER_REQUEST_TIMEOUT_MS 10000
 #endif
 
+// Key expressions the router declares an id for to the devices it forwards them to repeatedly, so that
+// publications to them carry a short id instead of the whole key. 0 sends whole keys only.
+#ifndef Z_ROUTER_MAX_WIRE_KEYS
+#define Z_ROUTER_MAX_WIRE_KEYS 32
+#endif
+// Routes (faces matching a key) remembered until the tables change. 0 disables the cache.
+#ifndef Z_ROUTER_ROUTE_CACHE
+#define Z_ROUTER_ROUTE_CACHE 16
+#endif
+
 #if Z_ROUTER_MAX_FACES > 64 || Z_ROUTER_MAX_FACES < 3
 #error "Z_ROUTER_MAX_FACES must be between 3 and 64"
 #endif
@@ -119,6 +129,39 @@ typedef struct {
     bool _used;
 } _z_router_entity_t;
 
+// A key expression the router may declare an id for to devices.
+typedef struct {
+    _z_keyexpr_t _key;
+    _z_router_face_mask_t _declared;  // the device faces the id was declared to
+    uint32_t _last;                   // when it was last used, in router ticks
+    uint16_t _id;                     // 0 marks a free slot
+    uint8_t _uses;                    // forwards to devices, saturating: an id is declared from the second
+} _z_router_wire_key_t;
+
+// The faces with an entity of one kind matching a key, as computed at table version `_version`.
+typedef struct {
+    _z_keyexpr_t _key;
+    _z_router_face_mask_t _all;
+    _z_router_face_mask_t _complete;
+    uint32_t _version;
+    uint32_t _last;
+    uint8_t _kind;
+    bool _knows;  // whether the upstream's entities on the key are known
+    bool _used;
+} _z_router_route_t;
+
+// Counters, since the session opened. They wrap.
+typedef struct {
+    uint32_t _pushes_forwarded;      // publications sent to a face
+    uint32_t _pushes_kept_upstream;  // publications not sent upstream, as nothing beyond it matched
+    uint32_t _requests_forwarded;    // queries sent to a face
+    uint32_t _requests_answered;     // queries answered at once: nothing to route to, or no room
+    uint32_t _send_failures;         // sends to a face that failed, dropped by congestion control included
+    uint32_t _entities_dropped;      // declarations the entity table had no room for
+    uint32_t _interests_dropped;     // interests the interest table had no room for
+    uint32_t _keyexprs_declared;     // key expression ids declared to devices
+} _z_router_stats_t;
+
 // An interest of a face: kept while it is future, or while its current answer waits for the upstream's.
 typedef struct {
     _z_keyexpr_t _key;  // null when unrestricted
@@ -163,6 +206,16 @@ typedef struct {
     uint32_t _next_rid;
     _z_router_interest_t _interests[Z_ROUTER_MAX_INTERESTS];
     uint32_t _next_interest_id;
+#if Z_ROUTER_MAX_WIRE_KEYS > 0
+    _z_router_wire_key_t _wire_keys[Z_ROUTER_MAX_WIRE_KEYS];
+    uint16_t _next_wire_id;
+#endif
+#if Z_ROUTER_ROUTE_CACHE > 0
+    _z_router_route_t _routes[Z_ROUTER_ROUTE_CACHE];
+#endif
+    uint32_t _version;  // changes with every change to the entity and interest tables
+    uint32_t _tick;
+    _z_router_stats_t _stats;
     // Stands for the local face where the session's handlers expect a peer.
     _z_transport_peer_common_t _local_peer;
 } _z_router_t;
@@ -196,6 +249,17 @@ z_result_t _z_router_receive(struct _z_session_t *zn, _z_transport_common_t *tra
 // Routes a network message the session sends.
 z_result_t _z_router_send_from_local(struct _z_session_t *zn, const _z_network_message_t *msg,
                                      z_reliability_t reliability, z_congestion_control_t cong_ctrl);
+
+// A copy of the counters, and the number of faces, entities and interests in use.
+typedef struct {
+    _z_router_stats_t _stats;
+    size_t _faces;
+    size_t _entities;
+    size_t _interests;
+    size_t _pending_requests;
+    size_t _wire_keys;
+} _z_router_info_t;
+void _z_router_info(struct _z_session_t *zn, _z_router_info_t *info);
 
 #if defined(Z_TEST_HOOKS)
 // Replaces every send to a face, upstream included. For unit tests.

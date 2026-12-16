@@ -62,23 +62,88 @@ static _z_transport_peer_unicast_t g_dev_a;
 static _z_transport_peer_unicast_t g_dev_b;
 static int g_local_samples = 0;
 
-static void copy_key(char *dst, const _z_wireexpr_t *expr) {
-    // Every key the router sends to a face is whole.
-    assert(expr->_id == 0);
-    size_t len = _z_string_len(&expr->_suffix);
+// The key expression ids the router declared to each face; recorded apart from other sends.
+#define MAX_KEXPRS 64
+typedef struct {
+    uint8_t face;
+    uint16_t id;
+    bool used;
+    char key[64];
+} kexpr_t;
+static kexpr_t g_kexprs[MAX_KEXPRS];
+static size_t g_n_kexpr_decls = 0;
+static size_t g_n_kexpr_undecls = 0;
+static size_t g_n_keyed = 0;  // sends that used an id
+
+static void copy_suffix(char *dst, const _z_string_t *suffix) {
+    size_t len = _z_string_len(suffix);
     assert(len < 64);
-    memcpy(dst, _z_string_data(&expr->_suffix), len);
+    memcpy(dst, _z_string_data(suffix), len);
     dst[len] = '\0';
 }
 
+static void copy_key(uint8_t face, char *dst, const _z_wireexpr_t *expr) {
+    if (expr->_id == 0) {
+        copy_suffix(dst, &expr->_suffix);
+        return;
+    }
+    // An id the router declared to this face, with no suffix.
+    assert(_z_string_len(&expr->_suffix) == 0);
+    for (size_t i = 0; i < MAX_KEXPRS; i++) {
+        if (g_kexprs[i].used && (g_kexprs[i].face == face) && (g_kexprs[i].id == expr->_id)) {
+            strcpy(dst, g_kexprs[i].key);
+            g_n_keyed++;
+            return;
+        }
+    }
+    assert(false && "key expression id not declared to the face");
+}
+
+// Records a key expression declaration; returns whether the message was one.
+static bool record_kexpr(uint8_t face, const _z_network_message_t *msg) {
+    if (msg->_tag != _Z_N_DECLARE) {
+        return false;
+    }
+    const _z_declaration_t *decl = &msg->_body._declare._decl;
+    if ((decl->_tag != _Z_DECL_KEXPR) || (face == _Z_ROUTER_FACE_UPSTREAM)) {
+        if ((decl->_tag == _Z_UNDECL_KEXPR) && (face != _Z_ROUTER_FACE_UPSTREAM)) {
+            for (size_t i = 0; i < MAX_KEXPRS; i++) {
+                if (g_kexprs[i].used && (g_kexprs[i].face == face) &&
+                    (g_kexprs[i].id == decl->_body._undecl_kexpr._id)) {
+                    g_kexprs[i].used = false;
+                }
+            }
+            g_n_kexpr_undecls++;
+            return true;
+        }
+        return false;
+    }
+    for (size_t i = 0; i < MAX_KEXPRS; i++) {
+        if (!g_kexprs[i].used) {
+            g_kexprs[i].used = true;
+            g_kexprs[i].face = face;
+            g_kexprs[i].id = decl->_body._decl_kexpr._id;
+            assert(decl->_body._decl_kexpr._keyexpr._id == 0);
+            copy_suffix(g_kexprs[i].key, &decl->_body._decl_kexpr._keyexpr._suffix);
+            g_n_kexpr_decls++;
+            return true;
+        }
+    }
+    assert(false && "too many key expression ids");
+    return true;
+}
+
 static z_result_t record_send(uint8_t face, const _z_network_message_t *msg) {
+    if (record_kexpr(face, msg)) {
+        return _Z_RES_OK;
+    }
     assert(g_n_sent < MAX_SENT);
     sent_t *s = &g_sent[g_n_sent++];
     memset(s, 0, sizeof(*s));
     s->face = face;
     s->tag = (int)msg->_tag;
     if (msg->_tag == _Z_N_PUSH) {
-        copy_key(s->key, &msg->_body._push._key);
+        copy_key(face, s->key, &msg->_body._push._key);
     } else if (msg->_tag == _Z_N_DECLARE) {
         const _z_n_msg_declare_t *decl = &msg->_body._declare;
         s->decl = (int)decl->_decl._tag;
@@ -86,31 +151,31 @@ static z_result_t record_send(uint8_t face, const _z_network_message_t *msg) {
         s->interest_id = decl->_interest_id.value;
         if (decl->_decl._tag == _Z_DECL_SUBSCRIBER) {
             s->id = decl->_decl._body._decl_subscriber._id;
-            copy_key(s->key, &decl->_decl._body._decl_subscriber._keyexpr);
+            copy_key(face, s->key, &decl->_decl._body._decl_subscriber._keyexpr);
         } else if (decl->_decl._tag == _Z_UNDECL_SUBSCRIBER) {
             s->id = decl->_decl._body._undecl_subscriber._id;
         } else if (decl->_decl._tag == _Z_DECL_QUERYABLE) {
             s->id = decl->_decl._body._decl_queryable._id;
             s->complete = decl->_decl._body._decl_queryable._ext_queryable_info._complete;
-            copy_key(s->key, &decl->_decl._body._decl_queryable._keyexpr);
+            copy_key(face, s->key, &decl->_decl._body._decl_queryable._keyexpr);
         } else if (decl->_decl._tag == _Z_UNDECL_QUERYABLE) {
             s->id = decl->_decl._body._undecl_queryable._id;
         } else if (decl->_decl._tag == _Z_DECL_TOKEN) {
             s->id = decl->_decl._body._decl_token._id;
-            copy_key(s->key, &decl->_decl._body._decl_token._keyexpr);
+            copy_key(face, s->key, &decl->_decl._body._decl_token._keyexpr);
         } else if (decl->_decl._tag == _Z_UNDECL_TOKEN) {
             s->id = decl->_decl._body._undecl_token._id;
         }
     } else if (msg->_tag == _Z_N_INTEREST) {
         s->id = msg->_body._interest._interest._id;
         s->flags = msg->_body._interest._interest.flags;
-        copy_key(s->key, &msg->_body._interest._interest._keyexpr);
+        copy_key(face, s->key, &msg->_body._interest._interest._keyexpr);
     } else if (msg->_tag == _Z_N_REQUEST) {
         s->rid = (uint32_t)msg->_body._request._rid;
-        copy_key(s->key, &msg->_body._request._key);
+        copy_key(face, s->key, &msg->_body._request._key);
     } else if (msg->_tag == _Z_N_RESPONSE) {
         s->rid = (uint32_t)msg->_body._response._request_id;
-        copy_key(s->key, &msg->_body._response._key);
+        copy_key(face, s->key, &msg->_body._response._key);
     } else if (msg->_tag == _Z_N_RESPONSE_FINAL) {
         s->rid = (uint32_t)msg->_body._response_final._request_id;
     }
@@ -167,6 +232,10 @@ static void setup(void) {
     assert(face_of(&g_dev_b) != face_of(&g_dev_a));
 
     _z_router_set_send_override(record_send);
+    memset(g_kexprs, 0, sizeof(g_kexprs));
+    g_n_kexpr_decls = 0;
+    g_n_kexpr_undecls = 0;
+    g_n_keyed = 0;
     clear_sent();
     g_local_samples = 0;
 }
@@ -845,6 +914,94 @@ static void test_local_queries(void) {
     cleanup();
 }
 
+static void test_keyexpr_ids(void) {
+    printf("test_keyexpr_ids\n");
+    setup();
+    declare_sub(&g_dev_a, 1, "demo/k");
+    clear_sent();
+    uint8_t face_a = face_of(&g_dev_a);
+
+    // The first publication on a key goes to the device whole; from the second, under an id the router
+    // declares to it once. The upstream always gets whole keys.
+    publish(&g_dev_b, "demo/k");
+    assert(g_n_kexpr_decls == 0 && g_n_keyed == 0);
+    publish(&g_dev_b, "demo/k");
+    publish(&g_dev_b, "demo/k");
+    assert(g_n_kexpr_decls == 1 && g_n_keyed == 2);
+    assert(count_sent(face_a, _Z_N_PUSH) == 3 && count_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_PUSH) == 3);
+    for (size_t i = 0; i < g_n_sent; i++) {
+        assert(strcmp(g_sent[i].key, "demo/k") == 0);
+    }
+    clear_sent();
+
+    // A device that takes the face later is declared the id again before it is used.
+    _z_router_peer_removed(&g_session, &g_dev_a.common);
+    for (size_t i = 0; i < MAX_KEXPRS; i++) {
+        g_kexprs[i].used = false;  // the device's table went with it
+    }
+    _z_transport_peer_unicast_t dev_c;
+    memset(&dev_c, 0, sizeof(dev_c));
+    assert(_z_router_face_add(&g_session, NULL, &dev_c) == _Z_RES_OK);
+    declare_sub(&dev_c, 1, "demo/k");
+    publish(&g_dev_b, "demo/k");
+    assert(g_n_kexpr_decls == 2 && g_n_keyed == 3);
+    assert(count_sent(face_of(&dev_c), _Z_N_PUSH) == 1);
+    clear_sent();
+
+    // Keys beyond the table's room take the least recently used one's place, which devices forget.
+    declare_sub(&dev_c, 2, "many/**");
+    char key[32];
+    for (int round = 0; round < 2; round++) {
+        for (int i = 0; i <= Z_ROUTER_MAX_WIRE_KEYS; i++) {
+            snprintf(key, sizeof(key), "many/%d", i);
+            publish(&g_dev_b, key);
+            publish(&g_dev_b, key);
+            clear_sent();
+        }
+    }
+    assert(g_n_kexpr_undecls > 0);
+    // Every key a device was sent under an id resolved to the right key (copy_key checks the ids).
+    size_t live = 0;
+    for (size_t i = 0; i < MAX_KEXPRS; i++) {
+        live += (g_kexprs[i].used && (g_kexprs[i].face == face_of(&dev_c))) ? 1 : 0;
+    }
+    assert(live <= Z_ROUTER_MAX_WIRE_KEYS);
+
+    cleanup();
+}
+
+static void test_route_cache_and_info(void) {
+    printf("test_route_cache_and_info\n");
+    setup();
+
+    // A cached route does not outlive a change in the tables.
+    publish(&g_dev_b, "demo/c");
+    assert(g_n_sent == 1);
+    declare_sub(&g_dev_a, 1, "demo/c");
+    clear_sent();
+    publish(&g_dev_b, "demo/c");
+    assert(g_n_sent == 2 && count_sent(face_of(&g_dev_a), _Z_N_PUSH) == 1);
+    undeclare_sub(&g_dev_a, 1);
+    clear_sent();
+    publish(&g_dev_b, "demo/c");
+    assert(g_n_sent == 1 && count_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_PUSH) == 1);
+
+    // So does knowing the upstream's subscribers.
+    interest(&g_dev_b, 7, "demo/c", PUB_INTEREST);
+    uint32_t up_id = find_sent(_Z_ROUTER_FACE_UPSTREAM, _Z_N_INTEREST)->id;
+    upstream_decl(_z_make_decl_final(), up_id);
+    clear_sent();
+    publish(&g_dev_b, "demo/c");
+    assert(g_n_sent == 0);
+
+    _z_router_info_t info;
+    _z_router_info(&g_session, &info);
+    assert(info._faces == 2 && info._interests == 1 && info._entities == 0);
+    assert(info._stats._pushes_forwarded == 4 && info._stats._pushes_kept_upstream == 1);
+
+    cleanup();
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_subscribers_aggregate_upstream();
@@ -861,6 +1018,8 @@ int main(void) {
     test_query_faces_removed();
     test_query_timeout();
     test_local_queries();
+    test_keyexpr_ids();
+    test_route_cache_and_info();
     printf("All router tests passed\n");
     return 0;
 }

@@ -152,6 +152,7 @@ static void _z_router_interest_final(_z_session_t *zn, uint8_t src, uint32_t id)
         send_up = _z_router_interest_close(intr, &up);
         _z_router_entity_purge_upstream(router, &ops);
     }
+    _z_router_changed(router);
     _z_router_unlock(router);
     _z_router_ops_send(zn, &ops);
     if (send_up) {
@@ -174,6 +175,7 @@ void _z_router_interest_receive(_z_session_t *zn, uint8_t src, const _z_interest
     _z_router_target_t target;
     _z_router_lock(router);
     target = _z_router_target(router, src);
+    _z_router_changed(router);
     _z_router_unlock(router);
 
     _z_keyexpr_t key = _z_keyexpr_null();
@@ -205,6 +207,7 @@ void _z_router_interest_receive(_z_session_t *zn, uint8_t src, const _z_interest
     _z_router_interest_t unrecorded;
     if (intr == NULL) {
         // Answered from the table only, as it cannot be recorded.
+        router->_stats._interests_dropped++;
         _Z_WARN("Router interest table full, answering interest %u of face %u from the table only",
                 (unsigned)interest->_id, src);
         intr = &unrecorded;
@@ -243,6 +246,7 @@ void _z_router_interest_receive(_z_session_t *zn, uint8_t src, const _z_interest
     if ((intr == &unrecorded) || (!future && !intr->_waiting_final)) {
         _z_router_interest_free(intr);
     }
+    _z_router_changed(router);
     _z_router_unlock(router);
 
     _z_router_ops_send(zn, &ops);
@@ -277,6 +281,7 @@ void _z_router_upstream_declare(_z_session_t *zn, _z_network_message_t *msg, _z_
                     _z_router_interest_free(intr);
                 }
             }
+            _z_router_changed(router);
             _z_router_unlock(router);
             _z_router_ops_send(zn, &ops);
             _z_n_msg_clear(msg);
@@ -319,6 +324,7 @@ void _z_router_upstream_declare(_z_session_t *zn, _z_network_message_t *msg, _z_
     if (!declare) {
         _z_router_lock(router);
         _z_router_entity_undeclare(router, kind, _Z_ROUTER_FACE_UPSTREAM, id, &ops);
+        _z_router_changed(router);
         _z_router_unlock(router);
         _z_router_ops_send(zn, &ops);
         _z_n_msg_clear(msg);
@@ -349,6 +355,7 @@ void _z_router_upstream_declare(_z_session_t *zn, _z_network_message_t *msg, _z_
         // Kept, and declared to the faces whose future interests match, that one's included.
         (void)_z_router_entity_declare(router, kind, _Z_ROUTER_FACE_UPSTREAM, id, &key, complete, &ops);
     }
+    _z_router_changed(router);
     _z_router_unlock(router);
     _z_keyexpr_clear(&key);
     _z_router_ops_send(zn, &ops);
@@ -368,6 +375,7 @@ void _z_router_interests_face_removed(_z_session_t *zn, uint8_t face) {
         }
     }
     _z_router_entity_purge_upstream(router, &ops);
+    _z_router_changed(router);
     _z_router_unlock(router);
     _z_router_ops_send(zn, &ops);
     for (size_t i = 0; i < n_up; i++) {
@@ -408,6 +416,7 @@ void _z_router_interests_upstream_reopened(_z_session_t *zn) {
             n_up++;
         }
     }
+    _z_router_changed(router);
     _z_router_unlock(router);
     _z_router_ops_send(zn, &ops);
     for (size_t i = 0; i < n_up; i++) {
@@ -431,6 +440,7 @@ void _z_router_interests_expire(_z_session_t *zn) {
             }
         }
     }
+    _z_router_changed(router);
     _z_router_unlock(router);
     _z_router_ops_send(zn, &ops);
 }

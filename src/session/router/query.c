@@ -129,20 +129,19 @@ void _z_router_requests_expire(_z_session_t *zn) {
 
 // The faces a query goes to: those with a matching queryable, by the query's target, and the upstream,
 // whose queryables the router does not know.
-static _z_router_face_mask_t _z_router_request_route(const _z_router_t *router, uint8_t src, const _z_keyexpr_t *key,
+static _z_router_face_mask_t _z_router_request_route(_z_router_t *router, uint8_t src, const _z_keyexpr_t *key,
                                                      z_query_target_t target) {
     _z_router_face_mask_t all;
     _z_router_face_mask_t complete;
-    _z_router_entity_match(router, _Z_ROUTER_KIND_QUERYABLE, key, &all, &complete);
+    bool knows;
+    _z_router_route_lookup(router, _Z_ROUTER_KIND_QUERYABLE, key, &all, &complete, &knows);
     // Never back to the source; the session answers its own queries from its own queryables.
     _z_router_face_mask_t excluded = _Z_ROUTER_BIT(src);
     all &= ~excluded;
     complete &= ~excluded;
     // The upstream too, unless the router knows its queryables there.
     _z_router_face_mask_t up =
-        ((src != _Z_ROUTER_FACE_UPSTREAM) && !_z_router_upstream_knows(router, _Z_ROUTER_KIND_QUERYABLE, key))
-            ? _Z_ROUTER_BIT(_Z_ROUTER_FACE_UPSTREAM)
-            : 0;
+        ((src != _Z_ROUTER_FACE_UPSTREAM) && !knows) ? _Z_ROUTER_BIT(_Z_ROUTER_FACE_UPSTREAM) : 0;
     switch (target) {
         case Z_QUERY_TARGET_ALL:
             return all | up;
@@ -209,6 +208,9 @@ z_result_t _z_router_route_request(_z_session_t *zn, uint8_t src, _z_transport_c
                 targets[n_targets++] = (_z_router_target_t){._face = i, ._gen = router->_faces[i]._gen};
             }
         }
+        router->_stats._requests_forwarded += (uint32_t)n_targets + (to_local ? 1u : 0u);
+    } else {
+        router->_stats._requests_answered++;
     }
     _z_router_unlock(router);
 
@@ -224,8 +226,8 @@ z_result_t _z_router_route_request(_z_session_t *zn, uint8_t src, _z_transport_c
         return _Z_RES_OK;
     }
 
-    // Other faces do not know the source's key expression ids: send the whole key. The upstream knows
-    // the local face's.
+    // Other faces do not know the source's key expression ids: send the whole key, or the router's id for
+    // it on a device. The upstream knows the local face's.
     _z_network_message_t out = *msg;
     out._body._request._rid = rid;
     _z_network_message_t out_key = out;
@@ -233,7 +235,9 @@ z_result_t _z_router_route_request(_z_session_t *zn, uint8_t src, _z_transport_c
     z_congestion_control_t cong_ctrl = _z_n_qos_get_congestion_control(req->_ext_qos);
     for (size_t i = 0; i < n_targets; i++) {
         bool as_is = (targets[i]._face == _Z_ROUTER_FACE_UPSTREAM) && (src == _Z_ROUTER_FACE_LOCAL);
-        z_result_t ret = _z_router_send_face(zn, targets[i], as_is ? &out : &out_key, msg->_reliability, cong_ctrl);
+        z_result_t ret = as_is ? _z_router_send_face(zn, targets[i], &out, msg->_reliability, cong_ctrl)
+                               : _z_router_send_face_key(zn, targets[i], &out_key, &out_key._body._request._key, &key,
+                                                         msg->_reliability, cong_ctrl);
         if (ret != _Z_RES_OK) {
             _Z_DEBUG("Router failed to forward a query to face %u: %d", targets[i]._face, ret);
             _z_router_request_done(zn, targets[i]._face, rid);
@@ -296,7 +300,9 @@ z_result_t _z_router_route_response(_z_session_t *zn, uint8_t src, _z_transport_
         out._body._response._key = _z_keyexpr_alias_to_wire(&key);
     }
     if (ret == _Z_RES_OK) {
-        ret = _z_router_send_face(zn, target, &out, msg->_reliability, _z_n_qos_get_congestion_control(resp->_ext_qos));
+        bool keyed = !as_is && (resp->_tag == _Z_RESPONSE_BODY_REPLY);
+        ret = _z_router_send_face_key(zn, target, &out, keyed ? &out._body._response._key : NULL, keyed ? &key : NULL,
+                                      msg->_reliability, _z_n_qos_get_congestion_control(resp->_ext_qos));
         if (ret != _Z_RES_OK) {
             _Z_DEBUG("Router failed to forward a response to face %u: %d", target._face, ret);
         }

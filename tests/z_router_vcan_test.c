@@ -81,6 +81,12 @@ static int gateway_main(void) {
         fprintf(stderr, "[gateway] unable to open session\n");
         return 1;
     }
+#if Z_FEATURE_ADMIN_SPACE == 1
+    if (zp_start_admin_space(z_loan_mut(s)) < 0) {
+        fprintf(stderr, "[gateway] unable to start the admin space\n");
+        return 1;
+    }
+#endif
     fprintf(stderr, "[gateway] up\n");
     for (;;) {
         z_sleep_s(1);
@@ -335,6 +341,59 @@ static int liveliness_get_main(const char *bus, const char *key) {
     return ret;
 }
 
+#if Z_FEATURE_ADMIN_SPACE == 1
+static volatile int router_info_ok = 0;
+
+static void on_admin_reply(z_loaned_reply_t *reply, void *ctx) {
+    (void)ctx;
+    if (!z_reply_is_ok(reply)) {
+        return;
+    }
+    z_owned_string_t text;
+    z_bytes_to_string(z_sample_payload(z_reply_ok(reply)), &text);
+    const char *data = z_string_data(z_loan(text));
+    size_t len = z_string_len(z_loan(text));
+    // The counters, with publications forwarded by the earlier cases.
+    char buf[1024];
+    len = (len < sizeof(buf) - 1) ? len : sizeof(buf) - 1;
+    memcpy(buf, data, len);
+    buf[len] = '\0';
+    if ((strstr(buf, "\"publications_forwarded\"") != NULL) && (strstr(buf, "\"publications_forwarded\":0") == NULL)) {
+        router_info_ok = 1;
+    } else {
+        fprintf(stderr, "[admin] unexpected router info: %s\n", buf);
+    }
+    z_drop(z_move(text));
+}
+
+// Exits 0 once the gateway's admin space shows its router counters.
+static int admin_main(const char *bus, const char *key) {
+    z_owned_session_t s;
+    if (open_node(&s, bus) < 0) {
+        fprintf(stderr, "[admin] unable to open session\n");
+        return 1;
+    }
+    z_view_keyexpr_t ke;
+    z_view_keyexpr_from_str_unchecked(&ke, key);
+    for (int attempt = 0; (attempt < 5) && !router_info_ok; attempt++) {
+        query_done = 0;
+        z_owned_closure_reply_t callback;
+        z_closure(&callback, on_admin_reply, on_query_done, NULL);
+        z_get_options_t opts;
+        z_get_options_default(&opts);
+        opts.timeout_ms = 3000;
+        if (z_get(z_loan(s), z_loan(ke), "", z_move(callback), &opts) < 0) {
+            break;
+        }
+        for (int i = 0; (i < 40) && !query_done; i++) {
+            z_sleep_ms(100);
+        }
+    }
+    z_drop(z_move(s));
+    return router_info_ok ? 0 : 1;
+}
+#endif
+
 /*------------------ Orchestration ------------------*/
 
 typedef int (*role_fn)(const char *bus, const char *key);
@@ -440,6 +499,13 @@ int main(int argc, char **argv) {
     failures +=
         liveliness_case("device token seen across buses, until the device leaves", bus0, bus1, "test/router/l/across");
     failures += liveliness_get_case("device liveliness query finds an upstream token", NULL, bus1, "test/router/l/get");
+
+#if Z_FEATURE_ADMIN_SPACE == 1
+    printf("gateway admin space shows the router counters: ");
+    int admin = wait_for(spawn(admin_main, NULL, "@/*/pico/router", SUB_TIMEOUT_S + 15));
+    printf("%s\n", (admin == 0) ? "ok" : "FAILED");
+    failures += (admin == 0) ? 0 : 1;
+#endif
 
     stop(gateway);
     printf("%d failure(s)\n", failures);

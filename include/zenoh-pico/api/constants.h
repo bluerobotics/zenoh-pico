@@ -137,6 +137,8 @@ typedef enum {
 #define _Z_KEYEXPR_STARSTAR_LEN (sizeof(_Z_KEYEXPR_STARSTAR) - 1)
 #define _Z_KEYEXPR_SESSION "session"
 #define _Z_KEYEXPR_SESSION_LEN (sizeof(_Z_KEYEXPR_SESSION) - 1)
+#define _Z_KEYEXPR_ROUTER "router"
+#define _Z_KEYEXPR_ROUTER_LEN (sizeof(_Z_KEYEXPR_ROUTER) - 1)
 #define _Z_KEYEXPR_PICO "pico"
 #define _Z_KEYEXPR_PICO_LEN (sizeof(_Z_KEYEXPR_PICO) - 1)
 #define _Z_KEYEXPR_TRANSPORTS "transports"
