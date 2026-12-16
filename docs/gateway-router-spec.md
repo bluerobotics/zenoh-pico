@@ -125,14 +125,15 @@ declared one matching **exactly** that key expression, with a count per face.
 
 All of these are compile-time constants with `#ifndef` defaults:
 
-| Constant | Meaning | Suggested default |
+| Constant | Meaning | Default |
 |---|---|---|
-| `Z_ROUTER_MAX_TRANSPORTS` | Listen and connect transports (buses + upstream) | 5 |
-| `Z_ROUTER_MAX_FACES` | Faces of all kinds | 64 |
-| `Z_ROUTER_MAX_ENTRIES` | Routing table entries | 128 |
+| `Z_ROUTER_MAX_DOWN` | Listen transports (buses) | 4 |
+| `Z_ROUTER_MAX_FACES` | Faces of all kinds, local and upstream included; at most 64 | 32 |
+| `Z_ROUTER_MAX_ENTITIES` | Subscribers and queryables of all faces | 64 |
+| `Z_ROUTER_MAX_KEYS` | Distinct (kind, key expression) pairs, each declared once upstream | 32 |
 | `Z_ROUTER_MAX_PENDING_REQUESTS` | Forwarded queries in flight | 16 |
-| `Z_ROUTER_MAX_PENDING_INTERESTS` | Forwarded interests in flight | 8 |
-| `Z_ROUTER_REQUEST_TIMEOUT_MS` | Longest a forwarded query waits for its finals | 10000 |
+| `Z_ROUTER_MAX_PENDING_INTERESTS` | Forwarded interests in flight (phase 3) | 8 |
+| `Z_ROUTER_REQUEST_TIMEOUT_MS` | Longest a forwarded query waits for its finals, and the wait for one with no timeout | 10000 |
 
 When a table is full:
 
@@ -223,6 +224,15 @@ receive task of the source transport (§8).
 The gateway does no consolidation. The querier's session does it, as it would with a direct
 connection.
 
+The gateway uses one request ID of its own for all of a query's destinations: each destination
+face still sees IDs from a single sender. zenoh-pico does not send a query's target, so queries
+from zenoh-pico devices arrive as `BEST_MATCHING`. For `BEST_MATCHING`, a complete queryable
+matches only a query whose key it includes.
+
+The gateway's session takes part as the local face. Its queries get one `ResponseFinal` from the
+gateway, whatever the route, so it expects exactly one final in router mode. A query sent to it
+gets the gateway's request ID, and its replies come back through the gateway like any face's.
+
 Allocating request IDs per destination face removes the problem of colliding request IDs that
 the multicast design has: every face sees IDs from a single sender.
 
@@ -255,13 +265,13 @@ When a face sends an `Interest`:
 
 The gateway's own interests upstream exist only while a face below needs them.
 
-Until phase 3, the gateway does not know what zenohd's side subscribes to, and sends every
-publication upstream. It answers an interest in subscribers itself, from any face, with one
-subscriber on the interest's key (on `**` when unrestricted), and a `DeclareFinal` for a current
-interest: the answer zenoh-pico's aggregate interests expect. Publishers on the devices then
-send everything to the gateway, which forwards it upstream and to the subscribers it matches.
-Interests in queryables and tokens from the local face go upstream; from a device they are
-dropped.
+Until phase 3, the gateway does not know what zenohd's side declares, and sends every
+publication and query upstream. It answers an interest in subscribers or queryables itself, from
+any face, with one entity of each kind asked for on the interest's key (on `**` when
+unrestricted; queryables complete), and a `DeclareFinal` for a current interest: the answer
+zenoh-pico's aggregate interests expect. Publishers and queriers on the devices then send
+everything to the gateway, which forwards it upstream and to the entities it matches. Interests
+in tokens from the local face go upstream; from a device they are dropped.
 
 ### 6.6 OAM
 
@@ -387,7 +397,8 @@ The local face goes through the same paths as any other face:
 1. Several transports per session; Push forwarding with declarations, upstream and any number
    of buses; subscriber interests answered as in §6.5; subscribers redeclared upstream on
    reconnection. Done.
-2. Queries, with request ID remapping and final aggregation.
+2. Queries, with request ID remapping and final aggregation; queryables aggregated upstream,
+   which is complete while any of the queryables it stands for is. Done.
 3. Interest forwarding and write-side filtering. Liveliness.
 4. Key-expression ID declaration on outgoing faces; route caching; counters.
 5. Optional: a multicast face per bus, for high-rate traffic between devices on one bus
